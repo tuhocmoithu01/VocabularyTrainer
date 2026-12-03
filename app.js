@@ -296,8 +296,17 @@ async function playWrongSound() {
 }
 
 function showPage(pageName) {
+  const activePage = [...pages].find((page) => page.classList.contains('active'));
+  if (activePage?.id === `page-${pageName}`) {
+    return;
+  }
   pages.forEach((page) => page.classList.toggle('active', page.id === `page-${pageName}`));
   pageButtons.forEach((button) => button.classList.toggle('active', button.dataset.page === pageName));
+  if (pageName === 'learn') {
+    renderLearnSelection();
+  } else if (pageName === 'test') {
+    renderTestState();
+  }
 }
 
 function clearAddFormInputFields() {
@@ -513,22 +522,23 @@ function loadAddFormSubtopicListNotSelected(topic) {
 }
 
 function refreshFilterControls() {
+  const selectedLearnTopic = learnTopicFilter.value;
+  const selectedLearnSubTopic = learnSubtopicFilter.value;
   const topics = getStoredTopics();
   const topicOptions = buildSelectOptions(topics, true, false);
-  populateSelect(learnTopicFilter, topicOptions, ALL_FILTER_VALUE);
+  populateSelect(learnTopicFilter, topicOptions, selectedLearnTopic || ALL_FILTER_VALUE);
   populateSelect(testTopicFilter, topicOptions, ALL_FILTER_VALUE);
-
-  updateLearnFilterSubtopics();
+  updateLearnFilterSubtopics(selectedLearnSubTopic || ALL_FILTER_VALUE);
   updateTestFilterSubtopics();
 }
 
-function updateLearnFilterSubtopics() {
+function updateLearnFilterSubtopics(selectedSubTopic = ALL_FILTER_VALUE) {
   const selectedTopic = learnTopicFilter.value;
   const subTopics = getStoredSubTopics(selectedTopic || undefined);
   const options = [{ value: ALL_FILTER_VALUE, label: 'All' }].concat(
     subTopics.map((sub) => ({ value: sub, label: sub })),
   );
-  populateSelect(learnSubtopicFilter, options, ALL_FILTER_VALUE);
+  populateSelect(learnSubtopicFilter, options, selectedSubTopic);
 }
 
 function updateTestFilterSubtopics() {
@@ -891,26 +901,94 @@ function renderWordListByTopic(words) {
     .join('');
 }
 
-function renderLearnSelection() {
-  const allWords = loadVocabulary();
+function createLearnSelectionItem(entry) {
+  const item = document.createElement('div');
+  item.className = 'select-item';
+  const label = document.createElement('label');
+  const input = document.createElement('input');
+  input.type = 'radio';
+  input.name = 'learn-word';
+  const text = document.createElement('span');
+  label.append(input, text);
+  item.append(label);
+  updateLearnSelectionItem(item, entry);
+  return item;
+}
+
+function updateLearnSelectionItem(item, entry) {
+  const input = item.firstElementChild.firstElementChild;
+  const text = input.nextElementSibling;
+  const wordKey = entry.docId ? `doc:${entry.docId}` : `word:${normalizeWordKey(entry.word)}`;
+  const label = `${formatLearnLabel(entry)} • ${entry.topic} / ${entry.subTopic}`;
+
+  if (item.dataset.wordKey !== wordKey) {
+    item.dataset.wordKey = wordKey;
+  }
+  if (input.value !== entry.word) {
+    input.value = entry.word;
+  }
+  if (text.textContent !== label) {
+    text.textContent = label;
+  }
+}
+
+function renderLearnSelection(allWords = loadVocabulary()) {
   vocabulary = allWords;
   const topic = learnTopicFilter.value || undefined;
   const subTopic = learnSubtopicFilter.value || undefined;
   const words = filterVocabularyByTopic(allWords, topic, subTopic);
-  learnSelection.innerHTML = words.length
-    ? words
-        .map(
-          (entry) => `
-            <div class="select-item">
-              <label>
-                <input type="radio" name="learn-word" value="${entry.word}" />
-                <span>${formatLearnLabel(entry)} • ${entry.topic} / ${entry.subTopic}</span>
-              </label>
-            </div>
-          `,
-        )
-        .join('')
-    : '<p class="feedback">Không có từ để luyện. Vui lòng thêm từ mới hoặc thay đổi bộ lọc.</p>';
+  const previousScrollTop = learnSelection.scrollTop;
+
+  if (!words.length) {
+    const emptyState = document.createElement('p');
+    emptyState.className = 'feedback learn-empty-state';
+    emptyState.textContent = 'Không có từ để luyện. Vui lòng thêm từ mới hoặc thay đổi bộ lọc.';
+    learnSelection.replaceChildren(emptyState);
+    return;
+  }
+
+  learnSelection.querySelector('.learn-empty-state')?.remove();
+  const itemsByKey = new Map(
+    [...learnSelection.children]
+      .filter((item) => item.classList.contains('select-item') && item.dataset.wordKey)
+      .map((item) => [item.dataset.wordKey, item]),
+  );
+
+  words.forEach((entry, index) => {
+    const wordKey = entry.docId ? `doc:${entry.docId}` : `word:${normalizeWordKey(entry.word)}`;
+    const item = itemsByKey.get(wordKey) || createLearnSelectionItem(entry);
+    itemsByKey.delete(wordKey);
+    updateLearnSelectionItem(item, entry);
+
+    const currentItemAtIndex = learnSelection.children[index];
+    if (currentItemAtIndex !== item) {
+      learnSelection.insertBefore(item, currentItemAtIndex || null);
+    }
+  });
+
+  itemsByKey.forEach((item) => item.remove());
+  learnSelection.scrollTop = previousScrollTop;
+}
+
+function updateLearnQueueFromVocabulary(words) {
+  if (!learnQueue.length) {
+    return;
+  }
+
+  const latestEntries = new Map(words.map((entry) => [normalizeWordKey(entry.word), entry]));
+  const currentEntry = learnQueue[currentLearnIndex];
+  const latestCurrentEntry = latestEntries.get(normalizeWordKey(currentEntry?.word));
+  const displayChanged = latestCurrentEntry && currentEntry && (
+    currentEntry.word !== latestCurrentEntry.word
+    || currentEntry.example !== latestCurrentEntry.example
+    || getMeaningDisplayValue(currentEntry, getCurrentMeaningLanguage())
+      !== getMeaningDisplayValue(latestCurrentEntry, getCurrentMeaningLanguage())
+  );
+
+  learnQueue = learnQueue.map((entry) => latestEntries.get(normalizeWordKey(entry.word)) || entry);
+  if (displayChanged && document.getElementById('page-learn').classList.contains('active')) {
+    updateLearnDisplay();
+  }
 }
 
 function renderTestState() {
@@ -2608,26 +2686,28 @@ async function initializeApp() {
   renderLanguageSelector();
   renderMeaningLanguageSelector();
   updateDynamicLabels();
-  window.addEventListener('vocabulary-storage-updated', () => {
-    // Preserve current topic and subtopic selections
-    const currentTopic = inputTopic.value && inputTopic.value !== ADD_TOPIC_VALUE ? inputTopic.value : DEFAULT_TOPIC;
-    const currentSubTopic = inputSubtopic.value && inputSubtopic.value !== SUBTOPIC_NOT_SELECTED_VALUE ? inputSubtopic.value : DEFAULT_SUBTOPIC;
-    
-    refreshAddFormTopicList(currentTopic);
-    
-    // Only refresh subtopic if the topic still exists, otherwise reset to default
-    const topics = getStoredTopics();
-    if (!topics.some((t) => t === currentTopic)) {
-      refreshAddFormTopicList(DEFAULT_TOPIC);
-    } else {
-      refreshAddFormSubtopicList(currentTopic, currentSubTopic);
-    }
-    
+  window.addEventListener('vocabulary-storage-updated', (event) => {
+    const updatedWords = Array.isArray(event.detail) ? event.detail : loadVocabulary();
+    const activePage = [...pages].find((page) => page.classList.contains('active'))?.id;
     refreshFilterControls();
-    renderWordList();
-    renderLearnSelection();
-    renderTestState();
-    updateDuplicateStatus();
+    updateLearnQueueFromVocabulary(updatedWords);
+    if (activePage === 'page-add') {
+      const currentTopic = inputTopic.value && inputTopic.value !== ADD_TOPIC_VALUE ? inputTopic.value : DEFAULT_TOPIC;
+      const currentSubTopic = inputSubtopic.value && inputSubtopic.value !== SUBTOPIC_NOT_SELECTED_VALUE ? inputSubtopic.value : DEFAULT_SUBTOPIC;
+      refreshAddFormTopicList(currentTopic);
+      const topics = getStoredTopics();
+      if (!topics.some((topic) => topic === currentTopic)) {
+        refreshAddFormTopicList(DEFAULT_TOPIC);
+      } else {
+        refreshAddFormSubtopicList(currentTopic, currentSubTopic);
+      }
+      void renderWordList();
+      updateDuplicateStatus();
+    } else if (activePage === 'page-learn') {
+      renderLearnSelection(updatedWords);
+    } else if (activePage === 'page-test') {
+      renderTestState();
+    }
   });
   await migrateLocalStorageToFirestore();
   await ensureVocabularyLoaded();
