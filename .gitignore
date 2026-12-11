@@ -64,6 +64,15 @@ node_modules/
 
 # dotenv environment variables file
 .env
+.env.local
+config/api_gemini.js
+local-gemini.js
+service-account*.json
+serviceAccount*.json
+*credential*.json
 
 # dataconnect generated files
 .dataconnect
+config/api_gemini.js
+.env
+.env.local
