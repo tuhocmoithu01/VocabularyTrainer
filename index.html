@@ -486,7 +486,14 @@
     </main>
   </div>
 
-  <script type="module" src="app.js?v=20261212-8"></script>
-  <script type="module" src="bulk-import.js?v=20261212-8"></script>
+  <script type="module" src="app.js?v=20261212-9"></script>
+  <script type="module" src="bulk-import.js?v=20261212-9"></script>
+  <script>
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('/service-worker.js?v=20261212-9').catch(() => {});
+      });
+    }
+  </script>
 </body>
 </html>

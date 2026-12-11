@@ -29,7 +29,7 @@ import {
   DEFAULT_SUBTOPIC,
   DEFAULT_TYPE,
   normalizeWordKey,
-} from './storage.js?v=20261212-8';
+} from './storage.js?v=20261212-9';
 import { getCurrentLanguage, getLanguageLabel, getLanguageOptions, setCurrentLanguage } from './language-manager.js';
 import { buildMeaningMap, getCurrentMeaningLanguage, getDisplayConfig, getMeaningDisplayValue, getMeaningLanguageOptions, getMeaningValue, setCurrentMeaningLanguage } from './language-config.js';
 import { fetchWordIpa, fetchWordSupportData, enrichSupportEntriesWithMeanings } from './dictionary.js';
@@ -43,7 +43,7 @@ import {
 } from './learn.js';
 import { buildTestQueue, filterWordSuggestions } from './test.js';
 import { playAudioFeedback } from './sound.js';
-import { loadSoundEnabled, saveSoundEnabled } from './storage.js?v=20261212-8';
+import { loadSoundEnabled, saveSoundEnabled } from './storage.js?v=20261212-9';
 import { createAutoNextController } from './auto-next.js';
 import {
   getSpeechRecognitionConstructor,
@@ -194,6 +194,7 @@ let soundEnabled = SOUND_ENABLED_DEFAULT;
 
 let vocabulary = [];
 let vocabularySyncComplete = false;
+let syncStatusWatchdog = null;
 let learnQueue = [];
 let currentLearnIndex = 0;
 let isHiddenWord = false;
@@ -685,11 +686,29 @@ function setSyncStatus(state = 'synced', detail = '') {
     return;
   }
 
+  if (syncStatusWatchdog) {
+    window.clearTimeout(syncStatusWatchdog);
+    syncStatusWatchdog = null;
+  }
+
   syncStatus.classList.toggle('is-syncing', state === 'syncing');
   syncStatus.classList.toggle('is-error', state === 'error');
 
   if (state === 'syncing') {
     syncStatus.textContent = '🔄 Đang đồng bộ dữ liệu';
+    syncStatusWatchdog = window.setTimeout(() => {
+      const cachedCount = loadVocabulary().length;
+      syncStatus.classList.remove('is-syncing');
+      syncStatus.classList.remove('is-error');
+      syncStatus.textContent = cachedCount
+        ? '⚡ Dữ liệu đã tải • đồng bộ nền'
+        : '✅ Sẵn sàng • dữ liệu được lưu offline';
+      syncStatus.title = cachedCount
+        ? `${cachedCount} mục • đồng bộ vẫn tiếp tục ở nền`
+        : 'Đồng bộ chưa hoàn tất; dữ liệu mới sẽ được lưu offline';
+      vocabularySyncComplete = true;
+      syncStatusWatchdog = null;
+    }, 3500);
   } else if (state === 'error') {
     syncStatus.textContent = '⚠️ Chưa thể đồng bộ';
     syncStatus.title = detail || 'Không thể kết nối Firestore';
@@ -3173,7 +3192,7 @@ function bindEvents() {
       setSyncStatus('synced', `${loadVocabulary().length} mục`);
     } else {
       const cachedCount = loadVocabulary().length;
-      setSyncStatus(cachedCount ? 'synced' : 'syncing', cachedCount ? `${cachedCount} mục • đang đồng bộ nền` : '');
+      setSyncStatus('synced', cachedCount ? `${cachedCount} mục • dữ liệu offline` : 'Sẵn sàng • dữ liệu offline');
     }
     await ensurePreferencesLoaded();
     refreshAddFormTopicList();
@@ -3428,7 +3447,7 @@ async function initializeApp() {
     } else if (vocabularySyncComplete && isVocabularySyncInitialized()) {
       setSyncStatus('synced', `${updatedWords.length} mục`);
     } else {
-      setSyncStatus(updatedWords.length ? 'synced' : 'syncing', updatedWords.length ? `${updatedWords.length} mục • đang đồng bộ nền` : '');
+      setSyncStatus('synced', updatedWords.length ? `${updatedWords.length} mục • dữ liệu offline` : 'Sẵn sàng • dữ liệu offline');
     }
     refreshFilterControls();
     updateLearnQueueFromVocabulary(updatedWords);
@@ -3471,7 +3490,7 @@ async function initializeApp() {
     renderTestState();
   });
   const cachedVocabularyCount = loadVocabulary().length;
-  setSyncStatus(cachedVocabularyCount ? 'synced' : 'syncing', cachedVocabularyCount ? `${cachedVocabularyCount} mục • đang đồng bộ nền` : '');
+  setSyncStatus('synced', cachedVocabularyCount ? `${cachedVocabularyCount} mục • dữ liệu offline` : 'Sẵn sàng • dữ liệu offline');
   void loadSoundSetting();
   renderLanguageSelector();
   renderMeaningLanguageSelector();
@@ -3514,7 +3533,7 @@ async function initializeApp() {
       void migrateLocalStorageToFirestore(getCurrentLanguage());
     } else {
       const cachedCount = loadVocabulary().length;
-      setSyncStatus(cachedCount ? 'synced' : 'syncing', cachedCount ? `${cachedCount} mục • đang đồng bộ nền` : '');
+      setSyncStatus('synced', cachedCount ? `${cachedCount} mục • dữ liệu offline` : 'Sẵn sàng • dữ liệu offline');
     }
   }).catch(() => {
     window.clearTimeout(startupUiTimeout);

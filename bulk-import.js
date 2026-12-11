@@ -1,4 +1,4 @@
-import { importVocabularyBatch, normalizeWordKey } from './storage.js?v=20261212-8';
+import { importVocabularyBatch, normalizeWordKey } from './storage.js?v=20261212-9';
 import { getFirestoreHelpers, getVocabularyCollection } from './data-access.js';
 import { getCurrentLanguage } from './language-manager.js';
 

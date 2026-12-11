@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vocabulary-trainer-static-v27';
+const CACHE_NAME = 'vocabulary-trainer-static-v29';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -16,6 +16,7 @@ const STATIC_ASSETS = [
   '/sounds/wrong.mp3',
   '/ai-expansion.js',
   '/app.js',
+  '/bulk-import.js',
   '/auto-next.js',
   '/data-access.js',
   '/dictionary.js',
