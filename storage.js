@@ -20,6 +20,7 @@ let topicsCache = [];
 let subTopicsCache = [];
 let soundPreferenceCache = true;
 let firestoreInitialized = false;
+let vocabularySyncError = null;
 let firestoreSyncPromise = null;
 let preferencesSyncPromise = null;
 let vocabularyListenerActive = false;
@@ -32,6 +33,18 @@ let activeLanguage = normalizeLanguageCode(getCurrentLanguage());
 let listenerGeneration = 0;
 let vocabularyListenerLanguage = null;
 let preferencesListenerLanguage = null;
+
+if (typeof window !== 'undefined') {
+  vocabularyCache = readOfflineVocabularyState(activeLanguage);
+  const initialPreferences = readOfflinePreferencesState(activeLanguage);
+  topicsCache = initialPreferences.topics.length
+    ? initialPreferences.topics
+    : (vocabularyCache.length ? deriveTopics(vocabularyCache) : [DEFAULT_TOPIC]);
+  subTopicsCache = initialPreferences.subTopics.length
+    ? initialPreferences.subTopics
+    : (vocabularyCache.length ? deriveSubTopics(vocabularyCache) : [DEFAULT_SUBTOPIC]);
+  soundPreferenceCache = initialPreferences.soundEnabled;
+}
 
 function notifyVocabularyChange() {
   if (typeof window !== 'undefined') {
@@ -176,7 +189,23 @@ function normalizeSupportObjectList(value) {
           const word = String(item.word || item.text || item.label || '').trim();
           const meaning = String(item.meaning || item.translation || item.definition || '').trim();
           const type = String(item.type || item.partOfSpeech || item.pos || '').trim();
-          return word ? (type ? { word, meaning, type } : { word, meaning }) : null;
+          const example = String(item.example || item.shortExample || item.sample || '').trim();
+          const ipa = String(item.ipa || '').trim();
+          const cefr = String(item.cefr || '').trim();
+          const normalizedItem = word ? (type ? { word, meaning, type } : { word, meaning }) : null;
+          if (!normalizedItem) {
+            return null;
+          }
+          if (example) {
+            normalizedItem.example = example;
+          }
+          if (ipa) {
+            normalizedItem.ipa = ipa;
+          }
+          if (cefr) {
+            normalizedItem.cefr = cefr;
+          }
+          return normalizedItem;
         }
         return null;
       })
@@ -192,6 +221,31 @@ function normalizeSupportObjectList(value) {
   }
 
   return [];
+}
+
+function normalizeMeaningsAnalysis(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((item) => {
+      if (!item || typeof item !== 'object') return null;
+      const meaning = String(item.meaning || '').trim();
+      const pos = String(item.pos || '').trim();
+      if (!meaning || !pos) return null;
+      return {
+        meaning,
+        pos,
+        englishDefinition: String(item.englishDefinition || '').trim(),
+        ipa: String(item.ipa || '').trim(),
+        cefr: String(item.cefr || '').trim(),
+        example: String(item.example || '').trim(),
+        synonyms: normalizeSupportObjectList(item.synonyms),
+        antonyms: normalizeSupportObjectList(item.antonyms),
+        wordFamily: normalizeSupportObjectList(item.wordFamily),
+        collocations: normalizeSupportObjectList(item.collocations),
+        sentencePatterns: normalizeSupportObjectList(item.sentencePatterns),
+      };
+    })
+    .filter(Boolean);
 }
 
 function normalizeStringList(value) {
@@ -227,7 +281,12 @@ function normalizeVocabularyEntry(entry = {}, language = activeLanguage) {
   const synonyms = normalizeSupportObjectList(entry?.synonyms);
   const antonyms = normalizeSupportObjectList(entry?.antonyms);
   const wordFamily = normalizeSupportObjectList(entry?.wordFamily);
+  const collocations = normalizeSupportObjectList(entry?.collocations);
   const fixedPhrases = normalizeSupportObjectList(entry?.fixedPhrases);
+  const sentencePatterns = normalizeSupportObjectList(entry?.sentencePatterns);
+  const commonExpressions = normalizeSupportObjectList(entry?.commonExpressions);
+  const commonMistakes = normalizeSupportObjectList(entry?.commonMistakes);
+  const meaningsAnalysis = normalizeMeaningsAnalysis(entry?.meaningsAnalysis);
   const legacyExamples = entry?.examples && typeof entry.examples === 'object' && !Array.isArray(entry.examples) ? entry.examples : {};
   const exampleValue = String(
     entry?.example ||
@@ -258,6 +317,10 @@ function normalizeVocabularyEntry(entry = {}, language = activeLanguage) {
     antonyms,
     wordFamily,
     fixedPhrases,
+    sentencePatterns,
+    commonExpressions,
+    commonMistakes,
+    meaningsAnalysis,
     examples,
     topic: normalizedTopic,
     subTopic: normalizedSubTopic,
@@ -299,7 +362,12 @@ export function toFirestorePayload(entry) {
     antonyms: normalizeSupportObjectList(entry.antonyms),
     wordFamily: normalizeSupportObjectList(entry.wordFamily),
     fixedPhrases: normalizeSupportObjectList(entry.fixedPhrases),
+    sentencePatterns: normalizeSupportObjectList(entry.sentencePatterns),
+    commonExpressions: normalizeSupportObjectList(entry.commonExpressions),
+    commonMistakes: normalizeSupportObjectList(entry.commonMistakes),
+    meaningsAnalysis: normalizeMeaningsAnalysis(entry.meaningsAnalysis),
     examples: entry.examples && typeof entry.examples === 'object' ? { basic: String(entry.examples.basic || entry.example || '').trim() } : { basic: exampleValue },
+    collocations: normalizeSupportObjectList(entry.collocations),
     topic: entry.topic,
     subTopic: entry.subTopic,
     type: entry.type,
@@ -357,9 +425,9 @@ function applyLanguageState(language) {
   }
 
   detachListeners();
-  clearCacheForLanguage(activeLanguage);
   activeLanguage = normalizedLanguage;
   firestoreInitialized = false;
+  vocabularySyncError = null;
   firestoreSyncPromise = null;
   preferencesSyncPromise = null;
   const offlineWords = readOfflineVocabularyState(normalizedLanguage);
@@ -422,7 +490,6 @@ async function attachVocabularyListener(language = activeLanguage) {
     return vocabularyListenerPromise || Promise.resolve(vocabularyCache);
   }
 
-  detachListeners();
   vocabularyListenerLanguage = normalizedLanguage;
   const db = await getDb();
   if (!db) {
@@ -446,9 +513,17 @@ async function attachVocabularyListener(language = activeLanguage) {
         }
 
         const loadedEntries = snapshot.docs.map((docSnapshot) => normalizeVocabularyEntry({ ...docSnapshot.data(), docId: docSnapshot.id, language: normalizedLanguage }, normalizedLanguage));
-        updateDerivedCaches(loadedEntries, normalizedLanguage);
-        persistVocabularyOfflineCache(loadedEntries, normalizedLanguage);
-        firestoreInitialized = true;
+        const snapshotEntries = reconcileVocabularySnapshot(
+          readOfflineVocabularyState(normalizedLanguage),
+          loadedEntries,
+          snapshot.metadata?.fromCache === true,
+        );
+        updateDerivedCaches(snapshotEntries, normalizedLanguage);
+        persistVocabularyOfflineCache(snapshotEntries, normalizedLanguage);
+        if (snapshot.metadata?.fromCache !== true) {
+          firestoreInitialized = true;
+          vocabularySyncError = null;
+        }
         notifyVocabularyChange();
         resolve(vocabularyCache);
       },
@@ -456,7 +531,9 @@ async function attachVocabularyListener(language = activeLanguage) {
         if (currentGeneration !== listenerGeneration) {
           return;
         }
+        vocabularySyncError = error;
         console.error('Failed to sync vocabulary from Firestore', error);
+        notifyVocabularyChange();
         resolve(vocabularyCache);
       },
     );
@@ -465,8 +542,88 @@ async function attachVocabularyListener(language = activeLanguage) {
   return vocabularyListenerPromise;
 }
 
+function mergeVocabularyEntries(localEntries, remoteEntries) {
+  const entriesByWord = new Map(
+    (localEntries || [])
+      .filter((entry) => normalizeWordKey(entry.word))
+      .map((entry) => [normalizeWordKey(entry.word), entry]),
+  );
+
+  (remoteEntries || []).forEach((entry) => {
+    const key = normalizeWordKey(entry.word);
+    if (key) {
+      entriesByWord.set(key, { ...entriesByWord.get(key), ...entry });
+    }
+  });
+
+  return [...entriesByWord.values()];
+}
+
+export function reconcileVocabularySnapshot(localEntries, snapshotEntries, fromCache) {
+  return fromCache ? mergeVocabularyEntries(localEntries, snapshotEntries) : [...snapshotEntries];
+}
+
+export function getVocabularySyncError() {
+  return vocabularySyncError;
+}
+
+export function isVocabularySyncInitialized() {
+  return firestoreInitialized;
+}
+
+export function raceVocabularySnapshots(snapshotPromises, timeoutMs = 8000) {
+  let timeout;
+  const timeoutPromise = new Promise((_, reject) => {
+    timeout = setTimeout(() => reject(new Error('Vocabulary sync timed out')), timeoutMs);
+  });
+
+  return Promise.race([Promise.any(snapshotPromises), timeoutPromise]).finally(() => clearTimeout(timeout));
+}
+
 async function syncVocabularyFromFirestore(language = activeLanguage) {
-  await attachVocabularyListener(language);
+  const sdkSnapshotPromise = getDb().then(async (db) => {
+    if (!db) {
+      throw new Error('Firestore is unavailable');
+    }
+    const { collection, getDocs } = await getFirestoreHelpers(language);
+    const sdkSnapshot = await getDocs(collection(db, getVocabularyCollection(language)));
+    if (sdkSnapshot.metadata?.fromCache === true) {
+      throw new Error('Firestore returned only cached vocabulary');
+    }
+    return {
+      entries: sdkSnapshot.docs.map((docSnapshot) =>
+        normalizeVocabularyEntry({ ...docSnapshot.data(), docId: docSnapshot.id, language }, language),
+      ),
+    };
+  }).then((snapshot) => {
+    if (activeLanguage === language) {
+      updateDerivedCaches(snapshot.entries, language);
+      persistVocabularyOfflineCache(snapshot.entries, language);
+      firestoreInitialized = true;
+      vocabularySyncError = null;
+      notifyVocabularyChange();
+    }
+    return snapshot;
+  });
+
+  try {
+    const snapshot = await raceVocabularySnapshots([sdkSnapshotPromise]);
+
+    if (activeLanguage === language) {
+      updateDerivedCaches(snapshot.entries, language);
+      persistVocabularyOfflineCache(snapshot.entries, language);
+      firestoreInitialized = true;
+      vocabularySyncError = null;
+      notifyVocabularyChange();
+    }
+  } catch (error) {
+    vocabularySyncError = error;
+    console.warn('Vocabulary sync failed; retaining offline cache', error);
+    updateDerivedCaches(readOfflineVocabularyState(language), language);
+    notifyVocabularyChange();
+  }
+
+  void attachVocabularyListener(language);
   return vocabularyCache;
 }
 
@@ -553,7 +710,9 @@ export async function ensureVocabularyLoaded() {
 }
 
 export function loadVocabulary() {
-  void ensureVocabularyLoaded();
+  if (typeof window !== 'undefined') {
+    void ensureVocabularyLoaded();
+  }
   return [...vocabularyCache];
 }
 
@@ -595,50 +754,87 @@ export async function ensurePreferencesLoaded() {
   return preferencesSyncPromise;
 }
 
-export async function migrateLocalStorageToFirestore() {
+export async function refreshVocabularySync(languageCode = getCurrentLanguage()) {
+  const normalizedLanguage = normalizeLanguageCode(languageCode);
+  if (activeLanguage !== normalizedLanguage) {
+    applyLanguageState(normalizedLanguage);
+  }
+
+  detachListeners();
+  firestoreInitialized = false;
+  vocabularySyncError = null;
+  firestoreSyncPromise = null;
+  preferencesSyncPromise = null;
+
+  await ensureVocabularyLoaded();
+  await ensurePreferencesLoaded();
+
+  return loadVocabulary();
+}
+
+export async function migrateLocalStorageToFirestore(languageCode = getCurrentLanguage(), migrationSnapshot = null) {
   try {
+    const language = normalizeLanguageCode(languageCode);
+    const migrationKey = `vocabularyTrainer.migrationComplete.${language}`;
+    if (!migrationSnapshot && typeof window !== 'undefined' && window.localStorage?.getItem(migrationKey) === 'true') {
+      return true;
+    }
+
+    const initialState = migrationSnapshot?.[language] || migrationSnapshot || initialOfflineMigrationSnapshot[language] || {
+      vocabulary: [],
+      preferences: { topics: [], subTopics: [], soundEnabled: true },
+    };
+    const localData = {
+      vocabulary: initialState.vocabulary,
+      topics: initialState.preferences.topics,
+      subTopics: initialState.preferences.subTopics,
+      soundEnabled: initialState.preferences.soundEnabled,
+    };
+    const hasLocalData = localData.vocabulary.length > 0
+      || localData.topics.length > 0
+      || localData.subTopics.length > 0
+      || localData.soundEnabled === false;
+    if (!hasLocalData) {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(migrationKey, 'true');
+      }
+      return true;
+    }
+
     const db = await getDb();
     if (!db) {
       return false;
     }
 
-    const language = normalizeLanguageCode(getCurrentLanguage());
     const { collection, getDocs, doc, setDoc } = await getFirestoreHelpers(language);
     const [wordSnapshot, preferencesSnapshot] = await Promise.all([
       getDocs(collection(db, getVocabularyCollection(language))),
       getDocs(collection(db, getSettingsCollection(language))),
     ]);
 
-    const localData = {
-      vocabulary: readOfflineVocabularyState(language),
-      topics: [],
-      subTopics: [],
-      soundEnabled: null,
-    };
-
     const firestoreWords = wordSnapshot.docs.map((docSnapshot) => normalizeVocabularyEntry({ ...docSnapshot.data(), docId: docSnapshot.id, language }, language));
-    const firestoreWordKeys = new Set(firestoreWords.map((entry) => normalizeWordKey(entry.word)));
-    const mergedWords = [...firestoreWords];
-    const mergedWordKeys = new Set(firestoreWordKeys);
-    const missingWords = [];
-
-    localData.vocabulary.forEach((entry) => {
-      const normalizedWordKeyValue = normalizeWordKey(entry.word);
-      if (!normalizedWordKeyValue || mergedWordKeys.has(normalizedWordKeyValue)) {
-        return;
-      }
-      mergedWordKeys.add(normalizedWordKeyValue);
-      const normalizedEntry = normalizeVocabularyEntry({ ...entry, language }, language);
-      mergedWords.push(normalizedEntry);
-      missingWords.push(normalizedEntry);
-    });
+    const serverWordsByKey = new Map(
+      firestoreWords
+        .filter((entry) => normalizeWordKey(entry.word))
+        .map((entry) => [normalizeWordKey(entry.word), entry]),
+    );
+    const missingWords = localData.vocabulary
+      .map((entry) => normalizeVocabularyEntry({ ...entry, language }, language))
+      .filter((entry) => !serverWordsByKey.has(normalizeWordKey(entry.word)));
+    const mergedWords = [...firestoreWords, ...missingWords];
 
     const firestorePreferenceValues = Object.fromEntries(preferencesSnapshot.docs.map((docSnapshot) => [docSnapshot.id, docSnapshot.data()]));
     const existingTopics = Array.isArray(firestorePreferenceValues[TOPICS_KEY]?.value) ? firestorePreferenceValues[TOPICS_KEY].value : [];
     const existingSubTopics = Array.isArray(firestorePreferenceValues[SUBTOPICS_KEY]?.value) ? firestorePreferenceValues[SUBTOPICS_KEY].value : [];
     const existingSoundValue = firestorePreferenceValues[SOUND_ENABLED_KEY]?.value;
-    const nextTopics = [...new Set([...existingTopics, ...localData.topics].map((topic) => String(topic).trim()).filter(Boolean))];
-    const nextSubTopics = [...new Set([...existingSubTopics, ...localData.subTopics].map((subTopic) => String(subTopic).trim()).filter(Boolean))];
+    const nextTopics = [...new Set([
+      ...existingTopics.map((topic) => String(topic).trim()).filter(Boolean),
+      ...localData.topics.map((topic) => String(topic).trim()).filter(Boolean),
+    ])];
+    const nextSubTopics = [...new Set([
+      ...existingSubTopics.map((subTopic) => String(subTopic).trim()).filter(Boolean),
+      ...localData.subTopics.map((subTopic) => String(subTopic).trim()).filter(Boolean),
+    ])];
     const nextSoundEnabled = typeof existingSoundValue === 'boolean' ? existingSoundValue : (typeof localData.soundEnabled === 'boolean' ? localData.soundEnabled : true);
 
     for (const entry of missingWords) {
@@ -656,21 +852,59 @@ export async function migrateLocalStorageToFirestore() {
       await setDoc(doc(db, getSettingsCollection(language), SOUND_ENABLED_KEY), { value: localData.soundEnabled }, { merge: true });
     }
 
-    updateDerivedCaches(mergedWords, language);
-    topicsCache = nextTopics.length ? nextTopics : topicsCache;
-    subTopicsCache = nextSubTopics.length ? nextSubTopics : subTopicsCache;
-    soundPreferenceCache = nextSoundEnabled;
-    persistVocabularyOfflineCache(mergedWords, language);
-    persistPreferencesOfflineCache(language);
+    if (language === activeLanguage) {
+      updateDerivedCaches(mergedWords, language);
+      topicsCache = nextTopics.length ? nextTopics : topicsCache;
+      subTopicsCache = nextSubTopics.length ? nextSubTopics : subTopicsCache;
+      soundPreferenceCache = nextSoundEnabled;
+      persistVocabularyOfflineCache(mergedWords, language);
+      persistPreferencesOfflineCache(language);
+    } else {
+      persistVocabularyOfflineCache(mergedWords, language);
+      const preferencePayload = {
+        topics: nextTopics,
+        subTopics: nextSubTopics,
+        soundEnabled: nextSoundEnabled,
+      };
+      const preferencesKey = `${PREFERENCES_OFFLINE_CACHE_KEY_PREFIX}.${language}`;
+      writeOfflineJson(preferencesKey, preferencePayload);
+      if (language === 'english') {
+        writeOfflineJson(LEGACY_PREFERENCES_CACHE_KEY, preferencePayload);
+      }
+    }
     firestoreInitialized = false;
     firestoreSyncPromise = null;
     preferencesSyncPromise = null;
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(`vocabularyTrainer.migrationComplete.${language}`, 'true');
+    }
     notifyVocabularyChange();
     return true;
   } catch (error) {
     console.error('MIGRATE FAILED', error);
     return false;
   }
+}
+
+export function getCrossOriginMigrationSnapshot() {
+  return {
+    english: {
+      vocabulary: readOfflineVocabularyState('english'),
+      preferences: readOfflinePreferencesState('english'),
+    },
+    japanese: {
+      vocabulary: readOfflineVocabularyState('japanese'),
+      preferences: readOfflinePreferencesState('japanese'),
+    },
+    chinese: {
+      vocabulary: readOfflineVocabularyState('chinese'),
+      preferences: readOfflinePreferencesState('chinese'),
+    },
+  };
+}
+
+export async function migrateSnapshotToFirestore(migrationSnapshot, languageCode = getCurrentLanguage()) {
+  return migrateLocalStorageToFirestore(languageCode, migrationSnapshot);
 }
 
 export async function loadSoundEnabled(defaultValue = true) {
@@ -692,8 +926,10 @@ export function saveSoundEnabled(enabled) {
 }
 
 export function loadTopics() {
-  void ensureVocabularyLoaded();
-  void ensurePreferencesLoaded();
+  if (typeof window !== 'undefined') {
+    void ensureVocabularyLoaded();
+    void ensurePreferencesLoaded();
+  }
   return [...topicsCache];
 }
 
@@ -714,8 +950,10 @@ export async function saveTopics(topics) {
 }
 
 export function loadSubTopics(topic) {
-  void ensureVocabularyLoaded();
-  void ensurePreferencesLoaded();
+  if (typeof window !== 'undefined') {
+    void ensureVocabularyLoaded();
+    void ensurePreferencesLoaded();
+  }
   if (!topic) {
     return [...subTopicsCache].filter(Boolean);
   }
@@ -885,6 +1123,10 @@ export function createVocabularyEntry(
   examples = null,
   wordFamily = [],
   fixedPhrases = [],
+  sentencePatterns = [],
+  commonExpressions = [],
+  commonMistakes = [],
+  meaningsAnalysis = [],
 ) {
   const normalizedMeanings = normalizeMeaningMap(meanings || meaning);
   const fallbackMeaning = normalizedMeanings.vietnamese || normalizedMeanings.vi || String(meaning || '').trim();
@@ -933,6 +1175,11 @@ export function createVocabularyEntry(
     antonyms: normalizeSupportObjectList(antonyms),
     wordFamily: normalizeSupportObjectList(wordFamily),
     fixedPhrases: normalizeSupportObjectList(fixedPhrases),
+    collocations: normalizeSupportObjectList(collocations),
+    sentencePatterns: normalizeSupportObjectList(sentencePatterns),
+    commonExpressions: normalizeSupportObjectList(commonExpressions),
+    commonMistakes: normalizeSupportObjectList(commonMistakes),
+    meaningsAnalysis: normalizeMeaningsAnalysis(meaningsAnalysis),
     examples: normalizedExamples,
     topic: String(topic || '').trim() || DEFAULT_TOPIC,
     subTopic: String(subTopic || '').trim() || DEFAULT_SUBTOPIC,
@@ -967,6 +1214,10 @@ export async function addVocabularyEntry(entry) {
     entry.examples,
     entry.wordFamily,
     entry.fixedPhrases,
+    entry.sentencePatterns,
+    entry.commonExpressions,
+    entry.commonMistakes,
+    entry.meaningsAnalysis,
   );
 
   if (!normalizedEntry.word) {
@@ -980,6 +1231,130 @@ export async function addVocabularyEntry(entry) {
 
   await writeWordDocument(normalizedEntry);
   return normalizedEntry;
+}
+
+/** Add only new entries using the signed-in Firestore session; never merge over existing records. */
+export async function importVocabularyBatch(entries) {
+  await ensureVocabularyLoaded();
+  const language = normalizeLanguageCode(getCurrentLanguage());
+  const db = await getDb();
+  if (!db) throw new Error('Firestore is unavailable; import was not written.');
+  const { collection, doc, getDocs, writeBatch } = await getFirestoreHelpers(language);
+  const collectionName = getVocabularyCollection(language);
+  const collectionRef = collection(db, collectionName);
+  const snapshot = await getDocs(collectionRef);
+  if (snapshot.metadata?.fromCache === true) throw new Error('Fresh server data could not be verified; import was not written.');
+
+  const existing = snapshot.docs.map((item) => ({ ...item.data(), docId: item.id }));
+  const importRunId = `import-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const seenWords = new Set(existing.map((item) => normalizeWordKey(item.word)));
+  const seenIds = new Set(snapshot.docs.map((item) => item.id));
+  const additions = [];
+  const skipped = [];
+
+  for (const raw of entries) {
+    const word = String(raw.word || '').trim();
+    const key = normalizeWordKey(word);
+    if (!key) throw new Error('An import row has an empty term.');
+    if (seenWords.has(key)) {
+      skipped.push({ word, reason: 'existing-headword' });
+      continue;
+    }
+
+    // Firestore document IDs cannot contain `/`; use reversible-by-content hex
+    // bytes for slash-bearing phrases while keeping the legacy IDs otherwise.
+    const docId = word.includes('/')
+      ? `term_${[...new TextEncoder().encode(key)].map((byte) => byte.toString(16).padStart(2, '0')).join('')}`
+      : key;
+    if (seenIds.has(docId)) {
+      skipped.push({ word, reason: 'existing-document-id' });
+      seenWords.add(key);
+      continue;
+    }
+
+    const meaning = String(raw.meaning || '').trim();
+    if (!meaning) throw new Error(`Missing Vietnamese meaning for ${word}; import was not written.`);
+    const entry = normalizeVocabularyEntry({
+      ...raw,
+      word,
+      meaning,
+      meanings: { vietnamese: meaning, ...(raw.definition ? { english: String(raw.definition).trim() } : {}) },
+      type: String(raw.type || 'Word').toLowerCase() === 'phrase' ? 'Phrase' : 'Word',
+      topic: String(raw.topic || 'ClassIn').trim(),
+      subTopic: String(raw.subTopic || `Lesson ${raw.lesson || ''}`).trim(),
+      example: String(raw.example || '').trim(),
+      ipa: String(raw.ipa || '').trim(),
+      writeCount: 0,
+      correct: 0,
+      wrong: 0,
+      learned: false,
+      language,
+    }, language);
+    entry.docId = docId;
+    entry.definition = String(raw.definition || '').trim();
+    entry.englishDefinition = entry.definition;
+    entry.partOfSpeech = String(raw.pos || raw.partOfSpeech || '').trim();
+    entry.lesson = Number(raw.lesson) || null;
+    entry.sourcePage = Number(raw.page) || null;
+    entry.sourceMetadata = {
+      importRunId,
+      lesson: entry.lesson,
+      page: entry.sourcePage,
+      document: String(raw.sourceDocument || ''),
+      source: String(raw.source || ''),
+      partOfSpeech: entry.partOfSpeech,
+      exampleTranslation: String(raw.example_translation || ''),
+      verification: 'source-reviewed',
+    };
+    additions.push(entry);
+    seenWords.add(key);
+    seenIds.add(docId);
+  }
+
+  if (!additions.length) return { added: [], skipped, beforeCount: existing.length, afterCount: existing.length };
+  const batch = writeBatch(db);
+  for (const entry of additions) {
+    batch.set(doc(db, collectionName, entry.docId), {
+      ...toFirestorePayload(entry),
+      definition: entry.definition,
+      englishDefinition: entry.englishDefinition,
+      partOfSpeech: entry.partOfSpeech,
+      lesson: entry.lesson,
+      sourcePage: entry.sourcePage,
+      sourceMetadata: entry.sourceMetadata,
+    }, { merge: false });
+  }
+  await batch.commit();
+
+  const verifySnapshot = await getDocs(collectionRef);
+  const verified = new Map(verifySnapshot.docs.map((item) => [item.id, item.data()]));
+  const fields = ['word', 'meaning', 'ipa', 'type', 'example', 'definition', 'partOfSpeech', 'lesson', 'sourcePage'];
+  const mismatches = [];
+  for (const entry of additions) {
+    const saved = verified.get(entry.docId);
+    if (!saved || saved.sourceMetadata?.importRunId !== importRunId) {
+      mismatches.push({ word: entry.word, missingOrWrongRun: true });
+      continue;
+    }
+    for (const field of fields) {
+      if (String(saved[field] ?? '') !== String(entry[field] ?? '')) mismatches.push({ word: entry.word, field });
+    }
+  }
+  if (mismatches.length) {
+    const rollback = writeBatch(db);
+    let rollbackCount = 0;
+    for (const entry of additions) {
+      const saved = verified.get(entry.docId);
+      if (saved?.sourceMetadata?.importRunId === importRunId && !Number(saved.writeCount) && !Number(saved.correct) && !Number(saved.wrong)) {
+        rollback.delete(doc(db, collectionName, entry.docId));
+        rollbackCount += 1;
+      }
+    }
+    if (rollbackCount) await rollback.commit();
+    throw new Error(`Read-back mismatch; safely rolled back ${rollbackCount}/${additions.length} untouched entries: ${JSON.stringify(mismatches)}`);
+  }
+  await syncVocabularyFromFirestore(language);
+  return { added: additions.map(({ word, docId }) => ({ word, docId })), skipped, beforeCount: existing.length, afterCount: verifySnapshot.size };
 }
 
 export async function removeVocabularyEntry(word) {
@@ -1063,4 +1438,21 @@ if (typeof window !== 'undefined') {
   });
 }
 
-void ensureVocabularyLoaded();
+const initialOfflineMigrationSnapshot = {
+  english: {
+    vocabulary: readOfflineVocabularyState('english'),
+    preferences: readOfflinePreferencesState('english'),
+  },
+  japanese: {
+    vocabulary: readOfflineVocabularyState('japanese'),
+    preferences: readOfflinePreferencesState('japanese'),
+  },
+  chinese: {
+    vocabulary: readOfflineVocabularyState('chinese'),
+    preferences: readOfflinePreferencesState('chinese'),
+  },
+};
+
+if (typeof window !== 'undefined') {
+  void ensureVocabularyLoaded();
+}

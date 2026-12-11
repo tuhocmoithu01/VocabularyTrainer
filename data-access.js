@@ -41,11 +41,11 @@ export function getSettingsCollection(language = getCurrentLanguage()) {
 }
 
 export async function getFirestoreHelpers(language = getCurrentLanguage()) {
-  const [{ collection, deleteDoc, doc, getDocs, onSnapshot, setDoc }] = await Promise.all([
+  const [{ collection, deleteDoc, doc, getDocs, onSnapshot, setDoc, writeBatch }] = await Promise.all([
     import('https://www.gstatic.com/firebasejs/12.5.0/firebase-firestore.js'),
   ]);
   const db = await getDb();
-  return { collection, deleteDoc, doc, getDocs, onSnapshot, setDoc, db, language: normalizeLanguageCode(language) };
+  return { collection, deleteDoc, doc, getDocs, onSnapshot, setDoc, writeBatch, db, language: normalizeLanguageCode(language) };
 }
 
 export async function getCollectionRef(collectionName, language = getCurrentLanguage()) {

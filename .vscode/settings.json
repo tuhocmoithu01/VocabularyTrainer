@@ -1,3 +1,8 @@
 {
-    "commentTranslate.targetLanguage": "vi"
+    "commentTranslate.targetLanguage": "vi",
+    "commentTranslate.hover.enabled": true,
+    "liveServer.settings.host": "127.0.0.1",
+    "liveServer.settings.portNumber": 5500,
+    "liveServer.settings.root": "/",
+    "liveServer.settings.CustomBrowser": null
 }

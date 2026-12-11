@@ -7,7 +7,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <link rel="stylesheet" href="style.css?v=20260710-1" />
+  <link rel="stylesheet" href="style.css?v=20261204-5" />
 </head>
 <body>
   <div class="app-shell">
@@ -17,6 +17,7 @@
         <div>
           <h1>Vocabulary Trainer</h1>
           <p>Học từ vựng tiếng Anh bằng Firestore</p>
+          <span id="sync-status" class="sync-status is-syncing">🔄 Đang đồng bộ dữ liệu</span>
         </div>
       </div>
       <nav class="menu-bar" aria-label="Main menu">
@@ -28,8 +29,50 @@
         <button class="menu-button active" data-page="add">➕ Thêm từ</button>
         <button class="menu-button" data-page="learn">✍️ Luyện viết</button>
         <button class="menu-button" data-page="test">📝 Test</button>
+        <button type="button" id="sync-vocabulary" class="sync-button" title="Tải lại dữ liệu từ Firestore">🔄</button>
+        <button type="button" id="export-vocabulary" class="sync-button hidden" title="Xuất dữ liệu localStorage">Xuất dữ liệu</button>
+        <button type="button" id="import-vocabulary" class="sync-button hidden" title="Nhập dữ liệu đã xuất">Nhập dữ liệu</button>
+        <input type="file" id="import-vocabulary-file" accept="application/json,.json" hidden />
       </nav>
     </header>
+
+    <section class="statistics-bar" aria-label="Thống kê bộ từ vựng">
+      <div class="stat-card">
+        <span class="stat-icon">📖</span>
+        <div>
+          <strong id="stat-word-count">0</strong>
+          <span>Từ</span>
+        </div>
+      </div>
+      <div class="stat-card">
+        <span class="stat-icon">💬</span>
+        <div>
+          <strong id="stat-phrase-count">0</strong>
+          <span>Cụm từ</span>
+        </div>
+      </div>
+      <div class="stat-card">
+        <span class="stat-icon">📝</span>
+        <div>
+          <strong id="stat-example-count">0</strong>
+          <span>Câu ví dụ</span>
+        </div>
+      </div>
+      <div class="stat-card">
+        <span class="stat-icon">📁</span>
+        <div>
+          <strong id="stat-topic-count">0</strong>
+          <span>Topic</span>
+        </div>
+      </div>
+      <div class="stat-card">
+        <span class="stat-icon">✅</span>
+        <div>
+          <strong id="stat-learned-count">0</strong>
+          <span>Đã thuộc</span>
+        </div>
+      </div>
+    </section>
 
     <main class="app-main">
       <section id="page-add" class="page active" aria-labelledby="add-title">
@@ -41,7 +84,32 @@
             </div>
           </div>
 
-          <form id="add-form" class="form-grid" autocomplete="off">
+          <div class="add-mode-tabs" aria-label="Chế độ thêm từ">
+            <button type="button" class="add-mode-tab active" data-add-mode="quick">➕ Thêm nhanh</button>
+            <button type="button" class="add-mode-tab" data-add-mode="detailed">Thêm chi tiết</button>
+            <button type="button" class="add-mode-tab" data-add-mode="file">📥 Nhập danh sách từ file</button>
+          </div>
+
+          <div class="bulk-import-panel hidden" id="bulk-import-panel">
+            <h3>Nhập danh sách từ file</h3>
+            <p>Kiểm tra dữ liệu trước khi thêm. Từ đã có sẽ được bỏ qua; tiến độ học hiện tại được giữ nguyên.</p>
+            <label class="bulk-import-dropzone" for="bulk-import-file">
+              <span>Chọn file hoặc kéo thả file vào đây</span>
+              <span class="bulk-import-file-button">Chọn file</span>
+            </label>
+            <input id="bulk-import-file" type="file" accept=".json,.csv,.txt,.md,.tsv,.scsv,.xlsx,.xls,.docx,.pdf,.pptx,application/json,text/csv,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/pdf,application/vnd.openxmlformats-officedocument.presentationml.presentation" />
+            <div class="bulk-import-actions">
+              <button type="button" id="bulk-import-load-lesson21" class="secondary-button">Nạp dữ liệu Lesson 21</button>
+              <button type="button" id="bulk-import-preview" class="primary-button">Kiểm tra dữ liệu</button>
+              <button type="button" id="bulk-import-commit" class="primary-button" disabled>Nhập vào bộ từ vựng</button>
+              <button type="button" id="bulk-import-cancel" class="secondary-button">Hủy</button>
+              <button type="button" id="bulk-import-another" class="secondary-button">Chọn file khác</button>
+            </div>
+            <p id="bulk-import-status" role="status" aria-live="polite"></p>
+            <div id="bulk-import-preview-table"></div>
+          </div>
+
+          <form id="add-form" class="form-grid add-mode-detailed" autocomplete="off">
             <div class="field-card field-card-with-actions">
               <label>
                 <span>Topic</span>
@@ -62,12 +130,21 @@
                 <button type="button" id="delete-subtopic" class="icon-button" aria-label="Delete sub topic">🗑</button>
               </div>
             </div>
+            <fieldset class="add-input-mode detailed-only full-width">
+              <legend>Chế độ nhập</legend>
+              <label><input type="radio" name="add-input-mode" value="manual" checked /> Thủ công</label>
+              <label><input type="radio" name="add-input-mode" value="auto" /> Tự động</label>
+            </fieldset>
             <label>
               <span>Type</span>
               <select id="input-type" name="type">
                 <option value="Word" selected>Word</option>
                 <option value="Phrase">Phrase</option>
               </select>
+            </label>
+            <label class="detailed-only">
+              <span>Part of Speech</span>
+              <input type="text" id="input-pos" name="partOfSpeech" placeholder="verb, noun, adjective" />
             </label>
             <label>
               <span data-field-label="term">Term</span>
@@ -82,36 +159,47 @@
               <span data-field-label="meaning">Meaning</span>
               <input type="text" id="input-meaning" name="meaning" required />
             </label>
-            <label class="full-width">
+            <label class="detailed-only full-width">
+              <span>English Definition</span>
+              <input type="text" id="input-english-definition" name="englishDefinition" placeholder="Nghĩa tiếng Việt" />
+            </label>
+            <label class="full-width detailed-only">
               <span>IPA</span>
               <div class="auto-field-row">
                 <input type="text" id="input-ipa" name="ipa" placeholder="/wɜːrk/" />
-                <button type="button" id="generate-support-data" class="secondary-button">✨ Tự động</button>
+                <button type="button" id="auto-fill-ipa" class="secondary-button">✨ Tự động</button>
               </div>
             </label>
-            <label>
+            <label class="detailed-only">
               <!-- Definition field removed per refactor -->
             </label>
-            <label>
+            <label class="detailed-only">
               <span>Đồng nghĩa</span>
               <input type="text" id="input-synonyms" name="synonyms" placeholder="issue, difficulty" />
             </label>
-            <label>
+            <label class="detailed-only">
               <span>Trái nghĩa</span>
               <input type="text" id="input-antonyms" name="antonyms" placeholder="solution, answer" />
             </label>
-            <label>
+            <label class="detailed-only">
               <span>Họ từ</span>
               <input type="text" id="input-word-family" name="wordFamily" placeholder="explanation, explanatory" />
             </label>
-            <label>
+            <label class="detailed-only">
               <span>Cụm từ cố định</span>
               <input type="text" id="input-fixed-phrases" name="fixedPhrases" placeholder="give an explanation, make a decision" />
             </label>
-            <label>
+            <label class="detailed-only">
               <!-- Common Collocations removed per refactor -->
             </label>
-            <div class="support-section full-width">
+            <div class="support-section full-width detailed-only">
+              <div class="support-section-header">
+                <div class="support-section-title">AI Expansion</div>
+                <button type="button" id="generate-support-data" class="primary-button">✨ Tạo tất cả</button>
+              </div>
+              <div id="ai-expansion-editor" class="ai-expansion-editor"></div>
+            </div>
+            <div class="support-section full-width detailed-only">
               <div class="support-section-title">Ví dụ</div>
               <div class="example-fields single-example-field">
                 <label>
@@ -322,6 +410,12 @@
             </div>
           </div>
 
+          <!-- Pronunciation Visual Guide -->
+          <div id="pronunciation-guide" class="pronunciation-guide hidden">
+            <div id="mouth-animation-container" class="mouth-animation-container"></div>
+            <div id="word-progress-display" class="word-progress-display"></div>
+          </div>
+
           <div class="word-card test-card">
             <div class="card-row">
               <span class="label">Instruction</span>
@@ -331,14 +425,49 @@
               <span class="label">Prompt</span>
               <p id="test-example"></p>
             </div>
-            <label class="word-input-label">
+            <!-- Pronunciation Result Card -->
+            <div id="pronunciation-result" class="pronunciation-result hidden">
+              <div class="pronunciation-score-section">
+                <div class="score-main">
+                  <span class="score-label">Score</span>
+                  <span id="pron-score-value" class="score-value">0</span>
+                </div>
+                <div class="score-breakdown">
+                  <div class="score-item"><span>Accuracy</span><span id="pron-score-accuracy">—</span></div>
+                  <div class="score-item"><span>Fluency</span><span id="pron-score-fluency">—</span></div>
+                  <div class="score-item"><span>Confidence</span><span id="pron-score-confidence">—</span></div>
+                </div>
+              </div>
+              <div class="pronunciation-transcript">
+                <span class="transcript-label">Transcript:</span>
+                <span id="pron-transcript"></span>
+              </div>
+              <div id="pron-feedback-messages" class="pron-feedback-messages"></div>
+              <div id="pron-history-section" class="pron-history-section hidden">
+                <div class="pron-history-title">📊 Lịch sử luyện tập</div>
+                <div id="pron-history-list" class="pron-history-list"></div>
+              </div>
+            </div>
+            <label class="word-input-label hidden" id="test-answer-wrapper">
               <span id="test-input-label">Gõ từ</span>
               <input type="text" id="test-answer" autocomplete="off" />
             </label>
             <div class="button-row test-actions">
+              <label class="speed-control">
+                <span>Speed</span>
+                <select id="pronunciation-speed-select">
+                  <option value="0.5">0.5x</option>
+                  <option value="0.75">0.75x</option>
+                  <option value="1" selected>1x</option>
+                  <option value="1.25">1.25x</option>
+                  <option value="1.5">1.5x</option>
+                </select>
+              </label>
               <button id="test-listen" class="secondary-button">🔊 Listen</button>
+              <button id="test-listen-slow" class="secondary-button hidden">🐢 Slow</button>
               <button id="test-record" class="secondary-button">🎤 Record</button>
-              <button id="test-submit" class="primary-button">Kiểm tra</button>
+              <button id="test-stop-record" class="secondary-button hidden">⏹ Stop</button>
+              <button id="test-submit" class="primary-button hidden">Kiểm tra</button>
               <button id="test-next" class="secondary-button hidden">⏭ Next</button>
               <button id="test-retry" class="secondary-button hidden">🔁 Thử lại</button>
               <button id="test-skip" class="secondary-button hidden">⏭ Bỏ qua</button>
@@ -357,6 +486,7 @@
     </main>
   </div>
 
-  <script type="module" src="app.js?v=20260710-1"></script>
+  <script type="module" src="app.js?v=20261212-6"></script>
+  <script type="module" src="bulk-import.js?v=20261212-6"></script>
 </body>
 </html>

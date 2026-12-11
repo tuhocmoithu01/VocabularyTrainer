@@ -2,6 +2,9 @@ import {
   addVocabularyEntry,
   ensurePreferencesLoaded,
   ensureVocabularyLoaded,
+  refreshVocabularySync,
+  getVocabularySyncError,
+  isVocabularySyncInitialized,
   findDuplicateVocabularyEntry,
   findVocabularyEntry,
   filterVocabularyByTopic,
@@ -11,6 +14,8 @@ import {
   loadTopics,
   loadVocabulary,
   migrateLocalStorageToFirestore,
+  getCrossOriginMigrationSnapshot,
+  migrateSnapshotToFirestore,
   removeVocabularyEntry,
   saveSubTopics,
   saveTopics,
@@ -24,7 +29,7 @@ import {
   DEFAULT_SUBTOPIC,
   DEFAULT_TYPE,
   normalizeWordKey,
-} from './storage.js';
+} from './storage.js?v=20261212-6';
 import { getCurrentLanguage, getLanguageLabel, getLanguageOptions, setCurrentLanguage } from './language-manager.js';
 import { buildMeaningMap, getCurrentMeaningLanguage, getDisplayConfig, getMeaningDisplayValue, getMeaningLanguageOptions, getMeaningValue, setCurrentMeaningLanguage } from './language-config.js';
 import { fetchWordIpa, fetchWordSupportData, enrichSupportEntriesWithMeanings } from './dictionary.js';
@@ -38,7 +43,7 @@ import {
 } from './learn.js';
 import { buildTestQueue, filterWordSuggestions } from './test.js';
 import { playAudioFeedback } from './sound.js';
-import { loadSoundEnabled, saveSoundEnabled } from './storage.js';
+import { loadSoundEnabled, saveSoundEnabled } from './storage.js?v=20261212-6';
 import { createAutoNextController } from './auto-next.js';
 import {
   getSpeechRecognitionConstructor,
@@ -60,6 +65,23 @@ import {
   normalizeDictationMode,
   normalizeSpeakingMode,
 } from './speaking-mode.js';
+import {
+  initPronunciationUI,
+  onRecordingStart,
+  onRecordingStop,
+  onSpeakingEnd,
+  onSpeakingStart,
+  resetForDictationMode,
+  resetPronunciationForQuestion,
+  showPronunciationGuide,
+  showPronunciationResult,
+} from './pronunciation-integration.js';
+import {
+  runStep,
+  generateAll,
+  mapResultsToUIState,
+  aggregateFromMeaningsAnalysis,
+} from './ai-expansion.js';
 
 const ADD_TOPIC_VALUE = '__add_topic__';
 const ADD_SUBTOPIC_VALUE = '__add_subtopic__';
@@ -74,12 +96,15 @@ const inputSubtopic = document.getElementById('input-subtopic');
 const inputType = document.getElementById('input-type');
 const inputWord = document.getElementById('input-word');
 const inputMeaning = document.getElementById('input-meaning');
+const inputEnglishDefinition = document.getElementById('input-english-definition');
+const inputPos = document.getElementById('input-pos');
 const inputIpa = document.getElementById('input-ipa');
 const inputSynonyms = document.getElementById('input-synonyms');
 const inputAntonyms = document.getElementById('input-antonyms');
 const inputWordFamily = document.getElementById('input-word-family');
 const inputFixedPhrases = document.getElementById('input-fixed-phrases');
 const inputExample = document.getElementById('input-example');
+const aiExpansionEditor = document.getElementById('ai-expansion-editor');
 const generateSupportDataButton = document.getElementById('generate-support-data');
 const addFeedback = document.getElementById('add-feedback');
 const addSubmitButton = document.getElementById('add-submit');
@@ -145,6 +170,13 @@ const soundToggle = document.getElementById('sound-toggle');
 const languageSelect = document.getElementById('language-select');
 const languageLabel = document.getElementById('language-label');
 const meaningLanguageSelect = document.getElementById('meaning-language-select');
+const syncStatus = document.getElementById('sync-status');
+const syncVocabularyButton = document.getElementById('sync-vocabulary');
+const statWordCount = document.getElementById('stat-word-count');
+const statPhraseCount = document.getElementById('stat-phrase-count');
+const statExampleCount = document.getElementById('stat-example-count');
+const statTopicCount = document.getElementById('stat-topic-count');
+const statLearnedCount = document.getElementById('stat-learned-count');
 
 // ===== SOUND SETTINGS =====
 const SOUND_ENABLED_KEY = 'soundEnabled';
@@ -161,6 +193,7 @@ const wrongAudio = new Audio(WRONG_SOUND_PATH);
 let soundEnabled = SOUND_ENABLED_DEFAULT;
 
 let vocabulary = [];
+let vocabularySyncComplete = false;
 let learnQueue = [];
 let currentLearnIndex = 0;
 let isHiddenWord = false;
@@ -177,6 +210,7 @@ let selectedTestMode = '';
 let selectedSpeakingMode = 'vocabulary';
 let selectedDictationMode = 'word';
 let dictationStage = 'word';
+let currentPlaybackRate = 1;
 let testRecognition = null;
 let sessionActive = false;
 let autoNextTimer = null;
@@ -196,6 +230,12 @@ let currentSupportSynonyms = [];
 let currentSupportAntonyms = [];
 let currentSupportWordFamily = [];
 let currentSupportFixedPhrases = [];
+let currentSupportCollocations = [];
+let currentSupportSentencePatterns = [];
+let currentSupportCommonExpressions = [];
+let currentSupportCommonMistakes = [];
+let currentMeaningsAnalysis = [];
+let activeSupportEditor = { section: '', index: -1 };
 
 function logSpeechEvent(event, detail = {}) {
   const entry = { event, state: speechStateMachine.getState(), detail };
@@ -204,6 +244,19 @@ function logSpeechEvent(event, detail = {}) {
     window.__speechDebugLog.push(entry);
   }
   console.info('[speech]', entry);
+}
+
+function setPlaybackRate(rate) {
+  const parsedRate = Number(rate);
+  if (!Number.isFinite(parsedRate) || parsedRate <= 0) {
+    return;
+  }
+
+  currentPlaybackRate = parsedRate;
+  const speedSelect = document.getElementById('pronunciation-speed-select');
+  if (speedSelect) {
+    speedSelect.value = String(currentPlaybackRate);
+  }
 }
 
 function updateSpeechButtonState() {
@@ -300,32 +353,50 @@ function showPage(pageName) {
   if (activePage?.id === `page-${pageName}`) {
     return;
   }
+
   pages.forEach((page) => page.classList.toggle('active', page.id === `page-${pageName}`));
   pageButtons.forEach((button) => button.classList.toggle('active', button.dataset.page === pageName));
-  if (pageName === 'learn') {
-    renderLearnSelection();
-  } else if (pageName === 'test') {
-    renderTestState();
+
+  if (pageName === 'add') {
+    const currentTopic = inputTopic.value && inputTopic.value !== ADD_TOPIC_VALUE ? inputTopic.value : DEFAULT_TOPIC;
+    refreshAddFormTopicList(currentTopic);
+    void renderWordList();
+  } else {
+    refreshFilterControls();
+    if (pageName === 'learn') {
+      renderLearnSelection();
+    } else if (pageName === 'test') {
+      renderTestState();
+    }
   }
 }
 
 function clearAddFormInputFields() {
-  inputWord.value = '';
-  inputMeaning.value = '';
-  inputIpa.value = '';
-  inputSynonyms.value = '';
-  inputAntonyms.value = '';
-  inputWordFamily.value = '';
-  inputFixedPhrases.value = '';
-  inputExample.value = '';
+  if (inputWord) inputWord.value = '';
+  if (inputMeaning) inputMeaning.value = '';
+  if (inputEnglishDefinition) inputEnglishDefinition.value = '';
+  if (inputPos) inputPos.value = '';
+  if (inputIpa) inputIpa.value = '';
+  if (inputSynonyms) inputSynonyms.value = '';
+  if (inputAntonyms) inputAntonyms.value = '';
+  if (inputWordFamily) inputWordFamily.value = '';
+  if (inputFixedPhrases) inputFixedPhrases.value = '';
+  if (inputExample) inputExample.value = '';
   editingWord = null;
   addFeedback.textContent = '';
   hideWordSuggestions();
   updateDuplicateStatus();
+  currentMeaningsAnalysis = [];
   currentSupportSynonyms = [];
   currentSupportAntonyms = [];
   currentSupportWordFamily = [];
   currentSupportFixedPhrases = [];
+  currentSupportCollocations = [];
+  currentSupportSentencePatterns = [];
+  currentSupportCommonExpressions = [];
+  currentSupportCommonMistakes = [];
+  activeSupportEditor = { section: '', index: -1 };
+  renderSupportEditorSections();
 }
 
 function resetAddForm() {
@@ -354,9 +425,17 @@ function buildSelectOptions(items, includeAll = false, includeAdd = false) {
 }
 
 function populateSelect(selectElement, options, selectedValue) {
-  selectElement.innerHTML = options
-    .map((option) => `<option value="${option.value}">${option.label}</option>`) // no escaping needed for trusted labels
-    .join('');
+  const optionsAreUnchanged = selectElement.options.length === options.length
+    && options.every((option, index) => {
+      const currentOption = selectElement.options[index];
+      return currentOption.value === String(option.value) && currentOption.textContent === String(option.label);
+    });
+
+  if (!optionsAreUnchanged) {
+    selectElement.innerHTML = options
+      .map((option) => `<option value="${option.value}">${option.label}</option>`) // no escaping needed for trusted labels
+      .join('');
+  }
 
   if (selectedValue && options.some((option) => option.value === selectedValue)) {
     selectElement.value = selectedValue;
@@ -524,12 +603,15 @@ function loadAddFormSubtopicListNotSelected(topic) {
 function refreshFilterControls() {
   const selectedLearnTopic = learnTopicFilter.value;
   const selectedLearnSubTopic = learnSubtopicFilter.value;
+  const selectedTestTopic = testTopicFilter.value;
+  const selectedTestSubTopic = testSubtopicFilter.value;
   const topics = getStoredTopics();
   const topicOptions = buildSelectOptions(topics, true, false);
-  populateSelect(learnTopicFilter, topicOptions, selectedLearnTopic || ALL_FILTER_VALUE);
-  populateSelect(testTopicFilter, topicOptions, ALL_FILTER_VALUE);
-  updateLearnFilterSubtopics(selectedLearnSubTopic || ALL_FILTER_VALUE);
-  updateTestFilterSubtopics();
+  populateSelect(learnTopicFilter, topicOptions, selectedLearnTopic);
+  populateSelect(testTopicFilter, topicOptions, selectedTestTopic);
+
+  updateLearnFilterSubtopics(selectedLearnSubTopic);
+  updateTestFilterSubtopics(selectedTestSubTopic);
 }
 
 function updateLearnFilterSubtopics(selectedSubTopic = ALL_FILTER_VALUE) {
@@ -541,25 +623,82 @@ function updateLearnFilterSubtopics(selectedSubTopic = ALL_FILTER_VALUE) {
   populateSelect(learnSubtopicFilter, options, selectedSubTopic);
 }
 
-function updateTestFilterSubtopics() {
+function updateTestFilterSubtopics(selectedSubTopic = ALL_FILTER_VALUE) {
   const selectedTopic = testTopicFilter.value;
   const subTopics = getStoredSubTopics(selectedTopic || undefined);
   const options = [{ value: ALL_FILTER_VALUE, label: 'All' }].concat(
     subTopics.map((sub) => ({ value: sub, label: sub })),
   );
-  populateSelect(testSubtopicFilter, options, ALL_FILTER_VALUE);
+  populateSelect(testSubtopicFilter, options, selectedSubTopic);
 }
 
-async function renderWordList() {
-  await ensureVocabularyLoaded();
+function renderWordList() {
   const words = loadVocabulary();
   vocabulary = words;
+  updateVocabularyStatistics(words);
   const selectedType = filterTypeSelect?.value || '';
   const filteredWords = selectedType ? words.filter((entry) => entry.type === selectedType) : words;
   const sortBy = sortBySelect?.value || 'alphabet';
   const sortedWords = sortVocabularyWords(filteredWords, sortBy);
   const html = sortBy === 'topic' ? renderWordListByTopic(sortedWords) : renderWordListAlphabetically(sortedWords);
   wordList.innerHTML = html;
+}
+
+function updateVocabularyStatistics(words = loadVocabulary()) {
+  const entries = Array.isArray(words) ? words : [];
+  const wordCount = entries.filter((entry) => (entry.type || DEFAULT_TYPE) === 'Word').length;
+  const phraseCount = entries.filter((entry) => entry.type === 'Phrase').length;
+  const exampleSentences = new Set();
+  const topics = new Set();
+
+  entries.forEach((entry) => {
+    if (entry.topic) {
+      topics.add(entry.topic);
+    }
+
+    const candidates = [
+      entry.example,
+      entry.examples?.basic,
+      entry.examples?.conversation,
+      entry.examples?.lessonContext,
+    ];
+
+    candidates.forEach((sentence) => {
+      const normalized = String(sentence || '').trim();
+      if (normalized) {
+        exampleSentences.add(normalized.toLocaleLowerCase());
+      }
+    });
+  });
+
+  if (statWordCount) statWordCount.textContent = String(wordCount);
+  if (statPhraseCount) statPhraseCount.textContent = String(phraseCount);
+  if (statExampleCount) statExampleCount.textContent = String(exampleSentences.size);
+  if (statTopicCount) statTopicCount.textContent = String(topics.size);
+  if (statLearnedCount) {
+    statLearnedCount.textContent = String(entries.filter((entry) => entry.learned === true).length);
+  }
+}
+
+function setSyncStatus(state = 'synced', detail = '') {
+  if (!syncStatus) {
+    return;
+  }
+
+  syncStatus.classList.toggle('is-syncing', state === 'syncing');
+  syncStatus.classList.toggle('is-error', state === 'error');
+
+  if (state === 'syncing') {
+    syncStatus.textContent = '🔄 Đang đồng bộ dữ liệu';
+  } else if (state === 'error') {
+    syncStatus.textContent = '⚠️ Chưa thể đồng bộ';
+    syncStatus.title = detail || 'Không thể kết nối Firestore';
+  } else {
+    syncStatus.textContent = detail.includes('đồng bộ nền')
+      ? '⚡ Dữ liệu đã tải • đồng bộ nền'
+      : '✅ Đã đồng bộ Firestore';
+    syncStatus.title = detail || '';
+  }
 }
 
 function renderLanguageSelector() {
@@ -703,7 +842,12 @@ function renderSupportTable(items, title, columns = [], emptyMessage = '') {
           ${items
             .map((item, index) => {
               const rowCells = columnHeaders.map((column) => {
-                const key = column === 'Từ' || column === 'Cụm từ' ? 'word' : column === 'Loại từ' ? 'type' : 'meaning';
+                const key = column === 'Từ' || column === 'Cụm từ' || column === 'Word' ? 'word'
+                  : column === 'Loại từ' || column === 'Type' ? 'type'
+                  : column === 'IPA' ? 'ipa'
+                  : column === 'CEFR' ? 'cefr'
+                  : column === 'Ví dụ' || column === 'Example' ? 'example'
+                  : 'meaning';
                 const rawValue = item[key] ?? item.word ?? item.text ?? item.label ?? '';
                 const value = typeof rawValue === 'string' ? rawValue : String(rawValue || '');
                 return `<td>${escapeHtml(value)}</td>`;
@@ -728,20 +872,27 @@ function mergeSupportLists(currentList = [], parsedList = []) {
     if (!key) {
       return;
     }
-    const existing = existingMap.get(key);
-    const type = String(item.type || (existing && existing.type) || '').trim();
-    merged.set(key, {
+    const existing = existingMap.get(key) || {};
+    const type = String(item.type || existing.type || '').trim();
+    const ipa = String(item.ipa || existing.ipa || '').trim();
+    const cefr = String(item.cefr || existing.cefr || '').trim();
+    const example = String(item.example || existing.example || '').trim();
+    const nextEntry = {
       word: String(item.word || '').trim(),
-      meaning: String(item.meaning || (existing && existing.meaning) || '').trim(),
+      meaning: String(item.meaning || existing.meaning || '').trim(),
       ...(type ? { type } : {}),
-    });
+      ...(ipa ? { ipa } : {}),
+      ...(cefr ? { cefr } : {}),
+      ...(example ? { example } : {}),
+    };
+    merged.set(key, nextEntry);
   });
 
   return Array.from(merged.values()).filter((entry) => entry && entry.word);
 }
 
 function normalizeSupportList(items) {
-  if (!items) {
+  if (!items && items !== 0) {
     return [];
   }
 
@@ -756,11 +907,29 @@ function normalizeSupportList(items) {
         }
         if (typeof item === 'object' && item !== null) {
           const type = String(item.type || item.partOfSpeech || item.pos || '').trim();
-          return {
-            word: String(item.word || item.text || item.label || '').trim(),
-            meaning: String(item.meaning || item.translation || item.definition || '').trim(),
+          const word = String(item.word || item.text || item.label || item.expression || item.value || '').trim();
+          const meaning = String(item.meaning || item.translation || item.definition || item.description || item.explanation || '').trim();
+          const ipa = String(item.ipa || item.pronunciation || '').trim();
+          const cefr = String(item.cefr || item.level || '').trim();
+          const example = String(item.example || item.shortExample || item.sample || '').trim();
+          const normalized = word ? {
+            word,
+            meaning,
             ...(type ? { type } : {}),
-          };
+          } : null;
+          if (!normalized) {
+            return null;
+          }
+          if (ipa) {
+            normalized.ipa = ipa;
+          }
+          if (cefr) {
+            normalized.cefr = cefr;
+          }
+          if (example) {
+            normalized.example = example;
+          }
+          return normalized;
         }
         return null;
       })
@@ -774,7 +943,329 @@ function normalizeSupportList(items) {
       .filter((entry) => entry.word);
   }
 
+  if (typeof items === 'object' && items !== null) {
+    const type = String(items.type || items.partOfSpeech || items.pos || '').trim();
+    const word = String(items.word || items.text || items.label || items.expression || items.value || '').trim();
+    const meaning = String(items.meaning || items.translation || items.definition || items.description || items.explanation || '').trim();
+    const ipa = String(items.ipa || items.pronunciation || '').trim();
+    const cefr = String(items.cefr || items.level || '').trim();
+    const example = String(items.example || items.shortExample || items.sample || '').trim();
+    const normalized = word ? [{ word, meaning, ...(type ? { type } : {}) }] : [];
+    if (!normalized.length) {
+      return [];
+    }
+    if (ipa) {
+      normalized[0].ipa = ipa;
+    }
+    if (cefr) {
+      normalized[0].cefr = cefr;
+    }
+    if (example) {
+      normalized[0].example = example;
+    }
+    return normalized;
+  }
+
   return [];
+}
+
+function renderSupportEditorSections() {
+  if (!aiExpansionEditor) {
+    return;
+  }
+
+  const sections = [
+    // === MEANINGS ANALYSIS CARD ===
+    ...(currentMeaningsAnalysis.length > 0 ? [{
+      key: 'meaningsAnalysis',
+      title: '📊 Meanings Analysis',
+      subtitle: `Phát hiện ${currentMeaningsAnalysis.length} nghĩa — mỗi nghĩa có dữ liệu riêng`,
+      emptyMessage: 'Chạy "✨ Tạo tất cả" để phân tích.',
+      items: [],
+      fields: [],
+    }] : []),
+    {
+      key: 'wordFamily',
+      title: 'Word Family',
+      subtitle: 'Verb / Noun / Adjective / Adverb',
+      emptyMessage: 'Chưa có mục nào.',
+      items: currentSupportWordFamily,
+      fields: [
+        { id: 'word', label: 'Từ', placeholder: 'explain' },
+        { id: 'type', label: 'Loại từ', placeholder: 'Verb' },
+        { id: 'meaning', label: 'Nghĩa', placeholder: 'giải thích' },
+        { id: 'ipa', label: 'IPA', placeholder: '/ɪkˈspleɪn/' },
+        { id: 'cefr', label: 'CEFR', placeholder: 'B2' },
+        { id: 'example', label: 'Ví dụ', placeholder: 'Please explain it.' },
+      ],
+    },
+    {
+      key: 'synonyms',
+      title: 'Synonyms',
+      subtitle: '5–15 từ đồng nghĩa',
+      emptyMessage: 'Chưa có từ đồng nghĩa nào.',
+      items: currentSupportSynonyms,
+      fields: [
+        { id: 'word', label: 'Từ', placeholder: 'clarify' },
+        { id: 'meaning', label: 'Nghĩa', placeholder: 'giải thích rõ' },
+        { id: 'ipa', label: 'IPA', placeholder: '/ˈklærɪfaɪ/' },
+        { id: 'cefr', label: 'CEFR', placeholder: 'B2' },
+        { id: 'example', label: 'Ví dụ', placeholder: 'Can you clarify that?' },
+      ],
+    },
+    {
+      key: 'antonyms',
+      title: 'Antonyms',
+      subtitle: '3–10 từ trái nghĩa',
+      emptyMessage: 'Chưa có từ trái nghĩa nào.',
+      items: currentSupportAntonyms,
+      fields: [
+        { id: 'word', label: 'Từ', placeholder: 'confuse' },
+        { id: 'meaning', label: 'Nghĩa', placeholder: 'làm rối' },
+        { id: 'ipa', label: 'IPA', placeholder: '/kənˈfjuːz/' },
+        { id: 'cefr', label: 'CEFR', placeholder: 'B1' },
+        { id: 'example', label: 'Ví dụ', placeholder: 'The message confused me.' },
+      ],
+    },
+    {
+      key: 'collocations',
+      title: 'Collocations',
+      subtitle: 'Cụm từ phổ biến',
+      emptyMessage: 'Chưa có collocation nào.',
+      items: currentSupportCollocations,
+      fields: [
+        { id: 'word', label: 'Cụm từ', placeholder: 'make a decision' },
+        { id: 'meaning', label: 'Nghĩa', placeholder: 'đưa ra quyết định' },
+        { id: 'example', label: 'Ví dụ', placeholder: 'We need to make a decision.' },
+      ],
+    },
+    {
+      key: 'sentencePatterns',
+      title: 'Sentence Patterns',
+      subtitle: 'Mẫu câu thường gặp',
+      emptyMessage: 'Chưa có mẫu câu nào.',
+      items: currentSupportSentencePatterns,
+      fields: [
+        { id: 'word', label: 'Pattern', placeholder: 'act as + N' },
+        { id: 'meaning', label: 'Nghĩa', placeholder: 'đóng vai là ai đó' },
+        { id: 'example', label: 'Ví dụ', placeholder: 'She can act as a teacher.' },
+      ],
+    },
+    {
+      key: 'commonExpressions',
+      title: 'Common Expressions',
+      subtitle: 'Thành ngữ / biểu thức',
+      emptyMessage: 'Chưa có biểu thức nào.',
+      items: currentSupportCommonExpressions,
+      fields: [
+        { id: 'word', label: 'Expression', placeholder: 'actions speak louder than words' },
+        { id: 'meaning', label: 'Nghĩa', placeholder: 'hành động nói nhiều hơn lời nói' },
+        { id: 'example', label: 'Ví dụ', placeholder: 'Actions speak louder than words.' },
+      ],
+    },
+    {
+      key: 'commonMistakes',
+      title: 'Common Mistakes',
+      subtitle: 'Lỗi người học hay mắc',
+      emptyMessage: 'Chưa có lỗi nào.',
+      items: currentSupportCommonMistakes,
+      fields: [
+        { id: 'word', label: 'Lỗi', placeholder: 'make an action' },
+        { id: 'meaning', label: 'Nghĩa', placeholder: 'sai' },
+        { id: 'example', label: 'Ví dụ', placeholder: 'We need to make an action.' },
+      ],
+    },
+  ];
+
+  aiExpansionEditor.innerHTML = sections.map((section) => {
+    const renderedItems = (section.items || []).map((entry, index) => `
+      <div class="support-editor-row">
+        <div class="support-editor-row-main">
+          <div class="support-editor-row-title">${escapeHtml(entry.word || '')}</div>
+          <div class="support-editor-row-meta">
+            ${entry.type ? `<span>${escapeHtml(entry.type)}</span>` : ''}
+            ${entry.meaning ? `<span>${escapeHtml(entry.meaning)}</span>` : ''}
+            ${entry.ipa ? `<span>IPA: ${escapeHtml(entry.ipa)}</span>` : ''}
+            ${entry.cefr ? `<span>CEFR: ${escapeHtml(entry.cefr)}</span>` : ''}
+            ${entry.example ? `<span>${escapeHtml(entry.example)}</span>` : ''}
+          </div>
+        </div>
+        <div class="support-editor-actions">
+          <button type="button" class="secondary-button small-button" data-support-action="edit" data-support-section="${section.key}" data-support-index="${index}">Edit</button>
+          <button type="button" class="secondary-button small-button" data-support-action="delete" data-support-section="${section.key}" data-support-index="${index}">Delete</button>
+        </div>
+      </div>
+    `).join('');
+
+    return `
+      <div class="support-editor-card">
+        <div class="support-editor-header">
+          <div>
+            <div class="support-editor-title">${escapeHtml(section.title)}</div>
+            <div class="support-editor-subtitle">${escapeHtml(section.subtitle)}</div>
+          </div>
+          <button type="button" class="secondary-button small-button" data-support-action="add" data-support-section="${section.key}">+ Add</button>
+        </div>
+        <div class="support-editor-form hidden" data-support-form="${section.key}">
+          ${section.fields.map((field) => `
+            <label class="support-editor-field">
+              <span>${escapeHtml(field.label)}</span>
+              <input type="text" data-support-field="${field.id}" data-support-section="${section.key}" placeholder="${escapeHtml(field.placeholder)}" />
+            </label>
+          `).join('')}
+          <div class="support-editor-actions">
+            <button type="button" class="primary-button small-button" data-support-action="save" data-support-section="${section.key}">Save</button>
+            <button type="button" class="secondary-button small-button" data-support-action="cancel" data-support-section="${section.key}">Cancel</button>
+          </div>
+        </div>
+        <div class="support-editor-list">
+          ${renderedItems || `<div class="support-editor-empty">${escapeHtml(section.emptyMessage)}</div>`}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  syncSupportInputFields();
+}
+
+function syncSupportInputFields() {
+  if (inputSynonyms) {
+    inputSynonyms.value = currentSupportSynonyms.map((item) => item.word).filter(Boolean).join(', ');
+  }
+  if (inputAntonyms) {
+    inputAntonyms.value = currentSupportAntonyms.map((item) => item.word).filter(Boolean).join(', ');
+  }
+  if (inputWordFamily) {
+    inputWordFamily.value = currentSupportWordFamily.map((item) => item.word).filter(Boolean).join(', ');
+  }
+  if (inputFixedPhrases) {
+    inputFixedPhrases.value = currentSupportFixedPhrases.map((item) => item.word).filter(Boolean).join(', ');
+  }
+}
+
+function getSupportSectionItems(section) {
+  switch (section) {
+    case 'synonyms': return currentSupportSynonyms;
+    case 'antonyms': return currentSupportAntonyms;
+    case 'wordFamily': return currentSupportWordFamily;
+    case 'collocations': return currentSupportCollocations;
+    case 'sentencePatterns': return currentSupportSentencePatterns;
+    case 'commonExpressions': return currentSupportCommonExpressions;
+    case 'commonMistakes': return currentSupportCommonMistakes;
+    default: return currentSupportFixedPhrases;
+  }
+}
+
+function setSupportSectionItems(section, items) {
+  switch (section) {
+    case 'synonyms': currentSupportSynonyms = items; break;
+    case 'antonyms': currentSupportAntonyms = items; break;
+    case 'wordFamily': currentSupportWordFamily = items; break;
+    case 'collocations': currentSupportCollocations = items; break;
+    case 'sentencePatterns': currentSupportSentencePatterns = items; break;
+    case 'commonExpressions': currentSupportCommonExpressions = items; break;
+    case 'commonMistakes': currentSupportCommonMistakes = items; break;
+    default: currentSupportFixedPhrases = items; break;
+  }
+}
+
+function getSupportEditorForm(section) {
+  return aiExpansionEditor?.querySelector(`[data-support-form="${section}"]`);
+}
+
+function openSupportEditor(section, index = -1) {
+  const form = getSupportEditorForm(section);
+  if (!form) {
+    return;
+  }
+  activeSupportEditor = { section, index };
+  const items = getSupportSectionItems(section);
+  const entry = typeof index === 'number' && index >= 0 ? items[index] : null;
+  form.classList.remove('hidden');
+  form.querySelectorAll('[data-support-field]').forEach((input) => {
+    const fieldId = input.getAttribute('data-support-field');
+    let value = '';
+    if (entry) {
+      value = String(entry[fieldId] || '').trim();
+    }
+    input.value = value;
+  });
+}
+
+function closeSupportEditor(section) {
+  const form = getSupportEditorForm(section);
+  if (!form) {
+    return;
+  }
+  form.classList.add('hidden');
+  activeSupportEditor = { section: '', index: -1 };
+}
+
+function saveSupportEditorEntry() {
+  const section = activeSupportEditor.section;
+  if (!section) {
+    return;
+  }
+  const form = getSupportEditorForm(section);
+  if (!form) {
+    return;
+  }
+
+  const values = {};
+  form.querySelectorAll('[data-support-field]').forEach((input) => {
+    const fieldId = input.getAttribute('data-support-field');
+    values[fieldId] = input.value.trim();
+  });
+
+  const word = values.word || '';
+  if (!word) {
+    return;
+  }
+
+  const nextEntry = { word };
+  if (values.meaning) nextEntry.meaning = values.meaning;
+  if (section === 'wordFamily' && values.type) nextEntry.type = values.type;
+  if (values.ipa) nextEntry.ipa = values.ipa;
+  if (values.cefr) nextEntry.cefr = values.cefr;
+  if (values.example) nextEntry.example = values.example;
+
+  const items = [...getSupportSectionItems(section)];
+  if (activeSupportEditor.index >= 0 && activeSupportEditor.index < items.length) {
+    items[activeSupportEditor.index] = nextEntry;
+  } else {
+    items.push(nextEntry);
+  }
+  setSupportSectionItems(section, items);
+  syncSupportInputFields();
+  renderSupportEditorSections();
+  closeSupportEditor(section);
+}
+
+function handleSupportEditorAction(event) {
+  const button = event.target.closest('button[data-support-action]');
+  if (!button || !aiExpansionEditor?.contains(button)) {
+    return;
+  }
+
+  const action = button.getAttribute('data-support-action');
+  const section = button.getAttribute('data-support-section');
+  const index = Number(button.getAttribute('data-support-index') || '-1');
+
+  if (action === 'add') {
+    openSupportEditor(section);
+  } else if (action === 'edit') {
+    openSupportEditor(section, index);
+  } else if (action === 'delete') {
+    const items = [...getSupportSectionItems(section)];
+    items.splice(index, 1);
+    setSupportSectionItems(section, items);
+    syncSupportInputFields();
+    renderSupportEditorSections();
+  } else if (action === 'save') {
+    saveSupportEditorEntry();
+  } else if (action === 'cancel') {
+    closeSupportEditor(section);
+  }
 }
 
 function renderWordCard(entry) {
@@ -784,7 +1275,7 @@ function renderWordCard(entry) {
   const synonyms = normalizeSupportList(entry.synonyms);
   const antonyms = normalizeSupportList(entry.antonyms);
   const wordFamily = normalizeSupportList(entry.wordFamily);
-  const fixedPhrases = normalizeSupportList(entry.fixedPhrases);
+  const fixedPhrases = normalizeSupportList(entry.fixedExpressions || entry.fixedPhrases);
   return `
     <div class="word-item" data-word="${escapeHtml(entry.word)}" data-doc-id="${escapeHtml(entry.docId || '')}">
       <div>
@@ -800,7 +1291,7 @@ function renderWordCard(entry) {
       <div class="word-support-tables">
         ${renderSupportTable(synonyms, 'Đồng nghĩa', ['Từ', 'Nghĩa'])}
         ${renderSupportTable(antonyms, 'Trái nghĩa', ['Từ', 'Nghĩa'])}
-        ${renderSupportTable(wordFamily, 'Họ từ', ['Từ', 'Loại từ', 'Nghĩa'], 'Không có họ từ.')}
+        ${renderSupportTable(wordFamily, 'Họ từ', ['Từ', 'Loại từ', 'Nghĩa', 'IPA', 'CEFR', 'Ví dụ'], 'Không có họ từ.')}
         ${renderSupportTable(fixedPhrases, 'Cụm từ cố định', ['Cụm từ', 'Nghĩa'], 'Không có cụm từ cố định.')}
       </div>
       <div class="word-actions">
@@ -1302,10 +1793,12 @@ function finalizeSpeechResult() {
 }
 
 // Use Web Speech Synthesis to read the target word or example sentence.
-function speakText(text, rate = 0.8) {
+function speakText(text, rate = currentPlaybackRate) {
   if (!('speechSynthesis' in window)) {
     return false;
   }
+
+  const effectiveRate = Number(rate) > 0 ? Number(rate) : currentPlaybackRate;
 
   const sessionToken = prepareSpeechSession();
   const synth = window.speechSynthesis;
@@ -1316,17 +1809,19 @@ function speakText(text, rate = 0.8) {
   }
 
   updateSpeechButtonState();
-  logSpeechEvent('playback-started', { text });
+  logSpeechEvent('playback-started', { text, rate: effectiveRate });
   synth.cancel();
-  const utterance = createSpeechUtterance(text, getCurrentLanguage(), { rate, pitch: 1 });
+  const utterance = createSpeechUtterance(text, getCurrentLanguage(), { rate: effectiveRate, pitch: 1 });
   utterance.onstart = () => {
     testMessage.textContent = 'Đang phát âm...';
+    onSpeakingStart(text);
     logSpeechEvent('utterance-started', { sessionToken });
   };
   utterance.onerror = () => {
     testMessage.textContent = 'Không thể phát âm nội dung này lúc này.';
     if (sessionToken === activeSpeechSessionToken) {
       speechStateMachine.endPlayback();
+      onSpeakingEnd();
       updateSpeechButtonState();
       logSpeechEvent('utterance-error', { sessionToken });
     }
@@ -1343,6 +1838,7 @@ function speakText(text, rate = 0.8) {
     if (selectedTestMode === 'speaking') {
       testMessage.textContent = 'Sẵn sàng.';
     }
+    onSpeakingEnd();
     updateSpeechButtonState();
     logSpeechEvent('utterance-ended', { sessionToken });
   };
@@ -1370,17 +1866,19 @@ function speakSpeakingPrompt(entry) {
   }
 
   updateSpeechButtonState();
-  logSpeechEvent('playback-started', { promptText, sessionToken });
+  logSpeechEvent('playback-started', { promptText, sessionToken, rate: currentPlaybackRate });
   synth.cancel();
-  const utterance = createSpeechUtterance(promptText, getCurrentLanguage(), { rate: 0.8, pitch: 1 });
+  const utterance = createSpeechUtterance(promptText, getCurrentLanguage(), { rate: currentPlaybackRate, pitch: 1 });
   utterance.onstart = () => {
     testMessage.textContent = 'Đang phát âm...';
+    onSpeakingStart(promptText);
     logSpeechEvent('utterance-started', { sessionToken });
   };
   utterance.onerror = () => {
     testMessage.textContent = 'Không thể phát âm yêu cầu này lúc này.';
     if (sessionToken === activeSpeechSessionToken) {
       speechStateMachine.endPlayback();
+      onSpeakingEnd();
       updateSpeechButtonState();
       logSpeechEvent('utterance-error', { sessionToken });
     }
@@ -1395,6 +1893,7 @@ function speakSpeakingPrompt(entry) {
       processTestRecording();
     }
     testMessage.textContent = 'Sẵn sàng.';
+    onSpeakingEnd();
     updateSpeechButtonState();
     logSpeechEvent('utterance-ended', { sessionToken });
   };
@@ -1471,6 +1970,8 @@ function updateTestDisplay() {
       testMessage.textContent = `Nhấn 🔊 Listen để nghe ${selectedSpeakingMode === 'example' ? 'câu ví dụ' : 'từ'} rồi bấm 🎤 Record để ghi âm.`;
     }
 
+    resetPronunciationForQuestion(promptText);
+    showPronunciationGuide(promptText);
     speakSpeakingPrompt(currentEntry);
   } else {
     selectedDictationMode = normalizeDictationMode(dictationModeSelect?.value || selectedDictationMode);
@@ -1492,10 +1993,11 @@ function updateTestDisplay() {
     testMessage.textContent = selectedDictationMode === 'example' ? 'Bấm 🔊 Listen để nghe câu ví dụ.' : 'Bấm 🔊 Listen để nghe từ.';
 
     dictationWrongAttempts = 0;
+    resetForDictationMode();
     if (selectedDictationMode === 'example') {
-      speakText(currentEntry.example);
+      speakText(currentEntry.example, currentPlaybackRate);
     } else {
-      speakText(currentEntry.word);
+      speakText(currentEntry.word, currentPlaybackRate);
     }
     testTimeout(() => testAnswer.focus(), 120);
   }
@@ -1719,13 +2221,18 @@ function processTestListening() {
   }
 
   if (selectedTestMode === 'speaking') {
+    const promptText = getSpeakingPromptText(selectedSpeakingMode, entry);
+    resetPronunciationForQuestion(promptText);
+    showPronunciationGuide(promptText);
     speakSpeakingPrompt(entry);
     testMessage.textContent = 'Đang phát âm...';
   } else if (selectedDictationMode === 'example') {
-    speakText(entry.example);
+    resetForDictationMode();
+    speakText(entry.example, currentPlaybackRate);
     testMessage.textContent = 'Đã phát âm câu ví dụ.';
   } else {
-    speakText(entry.word);
+    resetForDictationMode();
+    speakText(entry.word, currentPlaybackRate);
     testMessage.textContent = 'Đã phát âm từ.';
   }
 }
@@ -1760,6 +2267,7 @@ function processTestRecording() {
 
   testMessage.textContent = 'Đang nghe...';
   testRecord.textContent = '🎤 Listening...';
+  onRecordingStart();
   updateSpeechButtonState();
   logSpeechEvent('recording-started');
 
@@ -1813,6 +2321,14 @@ function processTestRecording() {
       if (correct) {
         testScore += 1;
         testMessage.textContent = '✅ Chính xác.';
+        onRecordingStop();
+        showPronunciationResult({
+          expected,
+          actual,
+          confidence: 0.9,
+          word: entry.word,
+          mode: selectedSpeakingMode,
+        });
         testListen.disabled = true;
         testRecord.disabled = true;
         testSubmit.disabled = true;
@@ -1824,6 +2340,14 @@ function processTestRecording() {
       } else {
         testWrong += 1;
         testMessage.textContent = `❌ Incorrect. Đáp án đúng: ${expected}`;
+        onRecordingStop();
+        showPronunciationResult({
+          expected,
+          actual,
+          confidence: 0.4,
+          word: entry.word,
+          mode: selectedSpeakingMode,
+        });
         testNext.classList.add('hidden');
         handleSpeakingTestFailure();
         playWrongSound();
@@ -1843,6 +2367,7 @@ function processTestRecording() {
       const errorCode = event?.error || 'unknown';
       console.error('Speech recognition error', { errorCode, event });
       testMessage.textContent = getSpeechRecognitionErrorMessage(errorCode);
+      onRecordingStop();
       testRecord.textContent = '🎤 Record';
       if (selectedTestMode === 'speaking') {
         handleSpeakingTestFailure();
@@ -1857,6 +2382,7 @@ function processTestRecording() {
       if (testRecognition === recognition) {
         testRecognition = null;
       }
+      onRecordingStop();
       speechStateMachine.reset();
       testRecord.textContent = '🎤 Record';
       updateSpeechButtonState();
@@ -2146,7 +2672,7 @@ function selectSuggestion() {
     return false;
   }
 
-  inputWord.value = selected.word;
+  if (inputWord) inputWord.value = selected.word;
   hideWordSuggestions();
   return true;
 }
@@ -2168,100 +2694,137 @@ function startEditMode(entry) {
   inputType.value = entry.type || DEFAULT_TYPE;
   inputWord.value = entry.word || '';
   inputMeaning.value = getMeaningValue(entry, getCurrentMeaningLanguage()) || '';
+  if (inputEnglishDefinition) {
+    inputEnglishDefinition.value = entry.englishDefinition || entry.definition || entry.meanings?.english || '';
+  }
+  if (inputPos) {
+    inputPos.value = entry.partOfSpeech || entry.pos || '';
+  }
   inputIpa.value = entry.ipa || '';
   // definition removed from form
   const normalizedSynonyms = normalizeSupportList(entry.synonyms);
   const normalizedAntonyms = normalizeSupportList(entry.antonyms);
   inputSynonyms.value = normalizedSynonyms.map((s) => s.word).join(', ');
   inputAntonyms.value = normalizedAntonyms.map((s) => s.word).join(', ');
-  inputWordFamily.value = normalizeSupportList(entry.wordFamily).map((item) => item.word).join(', ');
-  inputFixedPhrases.value = normalizeSupportList(entry.fixedPhrases).map((item) => item.word).join(', ');
+  if (inputWordFamily) {
+    inputWordFamily.value = normalizeSupportList(entry.wordFamily).map((item) => item.word).join(', ');
+  }
+  if (inputFixedPhrases) {
+    inputFixedPhrases.value = normalizeSupportList(entry.fixedExpressions || entry.fixedPhrases).map((item) => item.word).join(', ');
+  }
+  currentMeaningsAnalysis = (entry.meaningsAnalysis && Array.isArray(entry.meaningsAnalysis)) ? entry.meaningsAnalysis : [];
   currentSupportSynonyms = normalizedSynonyms;
   currentSupportAntonyms = normalizedAntonyms;
   currentSupportWordFamily = normalizeSupportList(entry.wordFamily);
-  currentSupportFixedPhrases = normalizeSupportList(entry.fixedPhrases);
-  inputExample.value = exampleValue;
+  currentSupportFixedPhrases = normalizeSupportList(entry.fixedExpressions || entry.fixedPhrases);
+  currentSupportCollocations = normalizeSupportList(entry.collocations);
+  currentSupportSentencePatterns = normalizeSupportList(entry.sentencePatterns);
+  currentSupportCommonExpressions = normalizeSupportList(entry.commonExpressions);
+  currentSupportCommonMistakes = normalizeSupportList(entry.commonMistakes);
+  if (inputExample) inputExample.value = exampleValue;
   syncExampleTextareaHeights();
   hideWordSuggestions();
   updateDuplicateStatus();
-  inputWord.focus();
+  renderSupportEditorSections();
+  if (inputWord && typeof inputWord.focus === 'function') inputWord.focus();
 }
 
-async function applyGeneratedSupportData(word) {
-  if (!word || !generateSupportDataButton) {
-    return;
-  }
+// ===== AI EXPANSION PIPELINE =====
 
-  generateSupportDataButton.disabled = true;
-  generateSupportDataButton.textContent = '⏳ Đang tạo...';
-  addFeedback.textContent = 'Đang đề xuất dữ liệu hỗ trợ...';
+function getAIExpansionContext() {
+  const word = inputWord?.value?.trim() || '';
+  return {
+    word,
+    meaning: inputMeaning?.value?.trim() || '',
+    topic: inputTopic?.value || '',
+    subTopic: inputSubtopic?.value || '',
+  };
+}
 
+async function handleAIStep(stepKey) {
+  const ctx = getAIExpansionContext();
+  if (!ctx.word) { addFeedback.textContent = 'Vui lòng nhập từ trước.'; return; }
+  addFeedback.textContent = '⏳ Đang tạo ' + stepKey + '...';
   try {
-    const suggestion = await fetchWordSupportData(word, {
-      language: getCurrentLanguage(),
-      topic: inputTopic.value && inputTopic.value !== ADD_TOPIC_VALUE ? inputTopic.value : '',
-      subTopic: inputSubtopic.value && inputSubtopic.value !== SUBTOPIC_NOT_SELECTED_VALUE ? inputSubtopic.value : '',
-      meaning: inputMeaning.value.trim(),
-    });
-    if (!inputIpa.value.trim() && suggestion.ipa) {
-      inputIpa.value = suggestion.ipa;
+    const result = await runStep(stepKey, ctx.word, ctx);
+    if (result.success) {
+      const uiState = mapResultsToUIState([result]);
+      if (stepKey === 'basic') {
+        if (result.data?.ipa) inputIpa.value = result.data.ipa;
+        if (result.data?.example) inputExample.value = result.data.example;
+      }
+      if (uiState.synonyms) currentSupportSynonyms = mergeSupportLists(currentSupportSynonyms, uiState.synonyms);
+      if (uiState.antonyms) currentSupportAntonyms = mergeSupportLists(currentSupportAntonyms, uiState.antonyms);
+      if (uiState.wordFamily) currentSupportWordFamily = mergeSupportLists(currentSupportWordFamily, uiState.wordFamily);
+      if (uiState.collocations) currentSupportCollocations = mergeSupportLists(currentSupportCollocations, uiState.collocations);
+      if (uiState.sentencePatterns) currentSupportSentencePatterns = mergeSupportLists(currentSupportSentencePatterns, uiState.sentencePatterns);
+      renderSupportEditorSections();
+      addFeedback.textContent = '✅ Đã tạo ' + stepKey + ' thành công.';
+    } else {
+      addFeedback.textContent = '❌ Lỗi ' + stepKey + ': ' + (result.error || 'Không xác định');
     }
-    if (!inputMeaning.value.trim() && suggestion.meaning) {
-      inputMeaning.value = suggestion.meaning;
-    }
-    // definition removed from form; only fill ipa, meaning, synonyms, antonyms, example and new support data
-    if (!inputSynonyms.value.trim() && suggestion.synonyms?.length) {
-      inputSynonyms.value = suggestion.synonyms
-        .map((item) => (typeof item === 'object' ? item.word : item))
-        .filter(Boolean)
-        .join(', ');
-      currentSupportSynonyms = normalizeSupportList(suggestion.synonyms);
-    }
-    const generatedSynonyms = normalizeSupportList(suggestion.synonyms);
-    const generatedAntonyms = normalizeSupportList(suggestion.antonyms);
-    const generatedWordFamily = normalizeSupportList(suggestion.wordFamily);
-    const generatedFixedPhrases = normalizeSupportList(suggestion.fixedPhrases);
-    currentSupportSynonyms = mergeSupportLists(currentSupportSynonyms, generatedSynonyms);
-    currentSupportAntonyms = mergeSupportLists(currentSupportAntonyms, generatedAntonyms);
-    currentSupportWordFamily = mergeSupportLists(currentSupportWordFamily, generatedWordFamily);
-    currentSupportFixedPhrases = mergeSupportLists(currentSupportFixedPhrases, generatedFixedPhrases);
+  } catch (err) {
+    addFeedback.textContent = '❌ Lỗi ' + stepKey + ': ' + err.message;
+  }
+}
 
-    if (!inputWordFamily.value.trim() && generatedWordFamily.length) {
-      inputWordFamily.value = generatedWordFamily.map((item) => item.word).filter(Boolean).join(', ');
+async function handleGenerateAll() {
+  const ctx = getAIExpansionContext();
+  if (!ctx.word) { addFeedback.textContent = 'Vui lòng nhập từ trước.'; return; }
+  generateSupportDataButton.disabled = true;
+  generateSupportDataButton.textContent = '⏳ Đang phân tích từ...';
+  addFeedback.textContent = '⏳ Đang phân tích tất cả nghĩa (bước 1/2)...';
+  try {
+    const results = await generateAll(ctx.word, ctx);
+    const uiState = mapResultsToUIState(results);
+    
+    // 1. meaningsAnalysis — per-meaning data
+    if (uiState.meaningsAnalysis && uiState.meaningsAnalysis.length) {
+      currentMeaningsAnalysis = uiState.meaningsAnalysis;
+      addFeedback.textContent = '✅ Phân tích nghĩa xong. Đang điền dữ liệu...';
     }
-    if (!inputFixedPhrases.value.trim() && generatedFixedPhrases.length) {
-      inputFixedPhrases.value = generatedFixedPhrases.map((item) => item.word).filter(Boolean).join(', ');
+    
+    // 2. Auto-fill basic fields from aggregated data
+    if (uiState._aggregated && uiState._aggregated.basic) {
+      const agg = uiState._aggregated;
+      if (agg.basic.ipa) inputIpa.value = agg.basic.ipa;
+      if (agg.basic.example) inputExample.value = agg.basic.example;
+      if (agg.basic.meaning && !inputMeaning.value) inputMeaning.value = agg.basic.meaning;
     }
-
-    if (!inputSynonyms.value.trim() && suggestion.synonyms?.length) {
-      inputSynonyms.value = suggestion.synonyms
-        .map((item) => (typeof item === 'object' ? item.word : item))
-        .filter(Boolean)
-        .join(', ');
+    
+    // Also try from basic step directly
+    const basicResult = results.find(r => r.step === 'basic');
+    if (basicResult?.success && basicResult.data) {
+      if (basicResult.data.ipa && !inputIpa.value) inputIpa.value = basicResult.data.ipa;
+      if (basicResult.data.example && !inputExample.value) inputExample.value = basicResult.data.example;
+      if (basicResult.data.meaning && !inputMeaning.value) inputMeaning.value = basicResult.data.meaning;
     }
-    if (!inputAntonyms.value.trim() && suggestion.antonyms?.length) {
-      inputAntonyms.value = suggestion.antonyms
-        .map((item) => (typeof item === 'object' ? item.word : item))
-        .filter(Boolean)
-        .join(', ');
+    
+    // 3. Auto-fill flat support lists from aggregated data
+    if (uiState._aggregated) {
+      const agg = uiState._aggregated;
+      if (agg.synonyms && agg.synonyms.length) currentSupportSynonyms = mergeSupportLists(currentSupportSynonyms, agg.synonyms);
+      if (agg.antonyms && agg.antonyms.length) currentSupportAntonyms = mergeSupportLists(currentSupportAntonyms, agg.antonyms);
+      if (agg.wordFamily && agg.wordFamily.length) currentSupportWordFamily = mergeSupportLists(currentSupportWordFamily, agg.wordFamily);
+      if (agg.collocations && agg.collocations.length) currentSupportCollocations = mergeSupportLists(currentSupportCollocations, agg.collocations);
+      if (agg.sentencePatterns && agg.sentencePatterns.length) currentSupportSentencePatterns = mergeSupportLists(currentSupportSentencePatterns, agg.sentencePatterns);
     }
-    // collocations removed from form
-    const generatedExampleValue = suggestion.example
-      || suggestion.examples?.basic
-      || suggestion.basicExample
-      || suggestion.conversationExample
-      || suggestion.lessonExample
-      || '';
-    if (!inputExample.value.trim() && generatedExampleValue) {
-      inputExample.value = generatedExampleValue;
+    
+    renderSupportEditorSections();
+    
+    const successCount = results.filter(r => r.success).length;
+    const failCount = results.filter(r => !r.success).length;
+    const meaningsCount = currentMeaningsAnalysis.length;
+    if (failCount === 0) {
+      addFeedback.textContent = `✅ Hoàn thành ${results.length} bước. Phát hiện ${meaningsCount} nghĩa. Dữ liệu đã điền vào form.`;
+    } else {
+      addFeedback.textContent = `✅ ${successCount} bước thành công, ${failCount} bước thất bại. ${meaningsCount} nghĩa được phát hiện.`;
     }
-    syncExampleTextareaHeights();
-    addFeedback.textContent = 'Đề xuất dữ liệu hỗ trợ đã sẵn sàng. Bạn có thể chỉnh sửa trước khi lưu.';
-  } catch (error) {
-    addFeedback.textContent = 'Không thể tạo dữ liệu hỗ trợ lúc này.';
+  } catch (err) {
+    addFeedback.textContent = '❌ Lỗi: ' + err.message;
   } finally {
     generateSupportDataButton.disabled = false;
-    generateSupportDataButton.textContent = '✨ Tự động';
+    generateSupportDataButton.textContent = '✨ Tạo tất cả';
   }
 }
 
@@ -2272,23 +2835,38 @@ function bindEvents() {
 
   addForm.addEventListener('submit', async (event) => {
     event.preventDefault();
-    const word = inputWord.value.trim();
-    const meaning = inputMeaning.value.trim();
-    const meanings = buildMeaningMap((editingWord ? vocabulary.find((item) => normalizeWordKey(item.word) === normalizeWordKey(editingWord)) : null)?.meanings || {}, getCurrentMeaningLanguage(), meaning);
-    let ipa = inputIpa.value.trim();
-    const parsedSynonyms = normalizeSupportList(inputSynonyms.value);
-    const parsedAntonyms = normalizeSupportList(inputAntonyms.value);
-    const parsedWordFamily = normalizeSupportList(inputWordFamily.value);
-    const parsedFixedPhrases = normalizeSupportList(inputFixedPhrases.value);
+    const word = inputWord?.value?.trim() || '';
+    const meaning = inputMeaning?.value?.trim() || '';
+    const englishDefinition = inputEnglishDefinition?.value?.trim() || '';
+    const partOfSpeech = inputPos?.value?.trim() || '';
+    const inputMode = document.querySelector('input[name="add-input-mode"]:checked')?.value || 'manual';
+    let meanings = buildMeaningMap((editingWord ? vocabulary.find((item) => normalizeWordKey(item.word) === normalizeWordKey(editingWord)) : null)?.meanings || {}, getCurrentMeaningLanguage(), meaning);
+    if (englishDefinition) {
+      meanings = { ...meanings, english: englishDefinition };
+    }
+    let ipa = inputIpa?.value?.trim() || '';
+    const parsedSynonyms = normalizeSupportList(inputSynonyms?.value || '');
+    const parsedAntonyms = normalizeSupportList(inputAntonyms?.value === 'Không có từ trái nghĩa' ? '' : (inputAntonyms?.value || ''));
+    const parsedWordFamily = normalizeSupportList(inputWordFamily?.value || '');
+    const parsedFixedPhrases = normalizeSupportList(inputFixedPhrases?.value || '');
+    const parsedCollocations = normalizeSupportList(currentSupportCollocations);
+    const parsedSentencePatterns = normalizeSupportList(currentSupportSentencePatterns);
+    const parsedCommonExpressions = normalizeSupportList(currentSupportCommonExpressions);
+    const parsedCommonMistakes = normalizeSupportList(currentSupportCommonMistakes);
     const synonyms = mergeSupportLists(currentSupportSynonyms, parsedSynonyms);
     const antonyms = mergeSupportLists(currentSupportAntonyms, parsedAntonyms);
     const wordFamily = mergeSupportLists(currentSupportWordFamily, parsedWordFamily);
     const fixedPhrases = mergeSupportLists(currentSupportFixedPhrases, parsedFixedPhrases);
+    const collocations = mergeSupportLists(currentSupportCollocations, parsedCollocations);
+    const sentencePatterns = mergeSupportLists(currentSupportSentencePatterns, parsedSentencePatterns);
+    const commonExpressions = mergeSupportLists(currentSupportCommonExpressions, parsedCommonExpressions);
+    const commonMistakes = mergeSupportLists(currentSupportCommonMistakes, parsedCommonMistakes);
     const needsSupportEnrichment = (items) => Array.isArray(items) && items.some((item) => item && item.word && !item.meaning);
     const enrichedSynonyms = needsSupportEnrichment(synonyms) ? await enrichSupportEntriesWithMeanings(synonyms) : synonyms;
     const enrichedAntonyms = needsSupportEnrichment(antonyms) ? await enrichSupportEntriesWithMeanings(antonyms) : antonyms;
-    const example = inputExample.value.trim();
+    const example = inputExample?.value?.trim() || '';
     const examples = { basic: example };
+    const meaningsAnalysis = currentMeaningsAnalysis;
     let topic = inputTopic.value;
     let subTopic = inputSubtopic.value;
     let type = inputType?.value || DEFAULT_TYPE;
@@ -2334,10 +2912,10 @@ function bindEvents() {
 
     try {
       if (editingWord) {
-          await updateVocabularyEntryByWord(editingWord, { word, meaning, example, ipa, synonyms: enrichedSynonyms, antonyms: enrichedAntonyms, wordFamily, fixedPhrases, topic, subTopic, type, meanings, examples });
+          await updateVocabularyEntryByWord(editingWord, { word, meaning, definition: englishDefinition, englishDefinition, partOfSpeech, inputMode, example, ipa, synonyms: enrichedSynonyms, antonyms: enrichedAntonyms, wordFamily, fixedPhrases, fixedExpressions: fixedPhrases, collocations, sentencePatterns, commonExpressions, commonMistakes, topic, subTopic, type, meanings, examples, meaningsAnalysis });
         addFeedback.textContent = 'Cập nhật thành công.';
       } else {
-          await addVocabularyEntry({ word, meaning, example, ipa, synonyms: enrichedSynonyms, antonyms: enrichedAntonyms, wordFamily, fixedPhrases, topic, subTopic, type, meanings, examples });
+          await addVocabularyEntry({ word, meaning, definition: englishDefinition, englishDefinition, partOfSpeech, inputMode, example, ipa, synonyms: enrichedSynonyms, antonyms: enrichedAntonyms, wordFamily, fixedPhrases, fixedExpressions: fixedPhrases, collocations, sentencePatterns, commonExpressions, commonMistakes, topic, subTopic, type, meanings, examples, meaningsAnalysis });
         addFeedback.textContent = 'Lưu từ thành công.';
       }
 
@@ -2362,10 +2940,9 @@ function bindEvents() {
   });
 
   inputExample?.addEventListener('input', () => autoResizeTextarea(inputExample));
+  aiExpansionEditor?.addEventListener('click', handleSupportEditorAction);
 
-  generateSupportDataButton?.addEventListener('click', () => {
-    void applyGeneratedSupportData(inputWord.value.trim());
-  });
+  generateSupportDataButton?.addEventListener('click', handleGenerateAll);
 
   inputWord.addEventListener('focus', () => {
     renderWordSuggestions();
@@ -2582,10 +3159,22 @@ function bindEvents() {
   });
 
   languageSelect?.addEventListener('change', async () => {
+    vocabularySyncComplete = false;
+    setSyncStatus('syncing');
     setCurrentLanguage(languageSelect.value);
     renderLanguageSelector();
     updateDynamicLabels();
     await ensureVocabularyLoaded();
+    vocabularySyncComplete = true;
+    const syncError = getVocabularySyncError();
+    if (syncError) {
+      setSyncStatus('error', syncError.message);
+    } else if (isVocabularySyncInitialized()) {
+      setSyncStatus('synced', `${loadVocabulary().length} mục`);
+    } else {
+      const cachedCount = loadVocabulary().length;
+      setSyncStatus(cachedCount ? 'synced' : 'syncing', cachedCount ? `${cachedCount} mục • đang đồng bộ nền` : '');
+    }
     await ensurePreferencesLoaded();
     refreshAddFormTopicList();
     refreshFilterControls();
@@ -2599,7 +3188,11 @@ function bindEvents() {
     setCurrentMeaningLanguage(meaningLanguageSelect.value);
     renderMeaningLanguageSelector();
     updateDynamicLabels();
-    renderWordList();
+    if (document.getElementById('page-add').classList.contains('active')) {
+      void renderWordList();
+    } else if (document.getElementById('page-learn').classList.contains('active')) {
+      renderLearnSelection();
+    }
     if (learnQueue[currentLearnIndex]) {
       updateLearnDisplay();
     }
@@ -2623,6 +3216,11 @@ function bindEvents() {
     if (sessionActive && learnQueue[currentLearnIndex]) {
       speakLearnWord(learnQueue[currentLearnIndex]);
     }
+  });
+
+  const pronunciationSpeedSelect = document.getElementById('pronunciation-speed-select');
+  pronunciationSpeedSelect?.addEventListener('change', (event) => {
+    setPlaybackRate(event.target.value);
   });
 
   learnStart.addEventListener('click', startLearnSession);
@@ -2678,10 +3276,143 @@ function bindEvents() {
     }
   });
 }
+function setupAddModeTabs() {
+  const tabs = [...document.querySelectorAll('[data-add-mode]')];
+  const form = document.querySelector('#add-form');
+  const bulkPanel = document.querySelector('#bulk-import-panel');
+
+  if (!tabs.length || !form || !bulkPanel) {
+    return;
+  }
+
+  const selectMode = (mode) => {
+    tabs.forEach((tab) => tab.classList.toggle('active', tab.dataset.addMode === mode));
+    form.classList.toggle('add-mode-quick', mode === 'quick');
+    form.classList.toggle('add-mode-detailed', mode === 'detailed');
+    form.classList.toggle('hidden', mode === 'file');
+    bulkPanel.classList.toggle('hidden', mode !== 'file');
+
+    if (mode === 'file') {
+      bulkPanel.open = true;
+    }
+  };
+
+  tabs.forEach((tab) => {
+    tab.addEventListener('click', () => selectMode(tab.dataset.addMode));
+  });
+
+  document.querySelector('#bulk-import-cancel')?.addEventListener('click', () => selectMode('quick'));
+  document.querySelector('#bulk-import-another')?.addEventListener('click', () => {
+    document.querySelector('#bulk-import-file')?.click();
+  });
+
+  selectMode('quick');
+}
+
+function setupCrossOriginMigration() {
+  const port = window.location.port;
+  const exportButton = document.querySelector('#export-vocabulary');
+  const importButton = document.querySelector('#import-vocabulary');
+  const importFile = document.querySelector('#import-vocabulary-file');
+
+  if (port === '5500') {
+    importButton?.classList.remove('hidden');
+    importButton?.addEventListener('click', () => importFile?.click());
+    importFile?.addEventListener('change', async () => {
+      const file = importFile.files?.[0];
+      if (!file) {
+        return;
+      }
+
+      try {
+        const parsed = JSON.parse(await file.text());
+        const snapshot = parsed.snapshot || parsed;
+        setSyncStatus('syncing', 'Đang nhập dữ liệu từ file');
+        const results = await Promise.all([
+          migrateSnapshotToFirestore(snapshot, 'english'),
+          migrateSnapshotToFirestore(snapshot, 'japanese'),
+          migrateSnapshotToFirestore(snapshot, 'chinese'),
+        ]);
+        if (results.every(Boolean)) {
+          setSyncStatus('synced', `${loadVocabulary().length} mục`);
+          await refreshVocabularySync(getCurrentLanguage());
+        } else {
+          setSyncStatus('error', 'Không thể nhập toàn bộ dữ liệu');
+        }
+      } catch (error) {
+        console.error('Failed to import vocabulary data', error);
+        setSyncStatus('error', 'File dữ liệu không hợp lệ');
+      } finally {
+        importFile.value = '';
+      }
+    });
+    return;
+  }
+
+  if (port === '8000') {
+    exportButton?.classList.remove('hidden');
+    exportButton?.addEventListener('click', () => {
+      const localStorageData = {};
+      for (let index = 0; index < window.localStorage.length; index += 1) {
+        const key = window.localStorage.key(index);
+        if (key) {
+          localStorageData[key] = window.localStorage.getItem(key);
+        }
+      }
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        snapshot: getCrossOriginMigrationSnapshot(),
+        localStorage: localStorageData,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `vocabulary-trainer-8000-${new Date().toISOString().slice(0, 10)}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+    });
+  }
+}
 
 
 async function initializeApp() {
+  setupAddModeTabs();
+  setupCrossOriginMigration();
   bindEvents();
+  initPronunciationUI({
+    speakPromptSlow: () => {
+      setPlaybackRate(0.75);
+      if (selectedTestMode === 'speaking') {
+        const currentEntry = testQueue[currentTestIndex];
+        if (currentEntry) {
+          const promptText = getSpeakingPromptText(selectedSpeakingMode, currentEntry);
+          resetPronunciationForQuestion(promptText);
+          showPronunciationGuide(promptText);
+          speakSpeakingPrompt(currentEntry);
+        }
+      }
+    },
+    stopRecording: () => {
+      if (testRecognition) {
+        stopVoiceRecognition();
+        speechStateMachine.reset();
+        onRecordingStop();
+      }
+    },
+    startPronunciationForWord: (word) => {
+      selectedTestMode = 'speaking';
+      setSelectedTestMode('speaking');
+      if (word && vocabulary.some((entry) => normalizeWordKey(entry.word) === normalizeWordKey(word))) {
+        const entry = vocabulary.find((item) => normalizeWordKey(item.word) === normalizeWordKey(word));
+        if (entry) {
+          testQueue = [entry];
+          currentTestIndex = 0;
+          updateTestDisplay();
+        }
+      }
+    },
+  });
   initializeAudio();
   renderLanguageSelector();
   renderMeaningLanguageSelector();
@@ -2689,18 +3420,31 @@ async function initializeApp() {
   window.addEventListener('vocabulary-storage-updated', (event) => {
     const updatedWords = Array.isArray(event.detail) ? event.detail : loadVocabulary();
     const activePage = [...pages].find((page) => page.classList.contains('active'))?.id;
+
+    updateVocabularyStatistics(updatedWords);
+    const syncError = getVocabularySyncError();
+    if (syncError) {
+      setSyncStatus('error', syncError.message);
+    } else if (vocabularySyncComplete && isVocabularySyncInitialized()) {
+      setSyncStatus('synced', `${updatedWords.length} mục`);
+    } else {
+      setSyncStatus(updatedWords.length ? 'synced' : 'syncing', updatedWords.length ? `${updatedWords.length} mục • đang đồng bộ nền` : '');
+    }
     refreshFilterControls();
     updateLearnQueueFromVocabulary(updatedWords);
+
     if (activePage === 'page-add') {
       const currentTopic = inputTopic.value && inputTopic.value !== ADD_TOPIC_VALUE ? inputTopic.value : DEFAULT_TOPIC;
       const currentSubTopic = inputSubtopic.value && inputSubtopic.value !== SUBTOPIC_NOT_SELECTED_VALUE ? inputSubtopic.value : DEFAULT_SUBTOPIC;
       refreshAddFormTopicList(currentTopic);
+
       const topics = getStoredTopics();
       if (!topics.some((topic) => topic === currentTopic)) {
         refreshAddFormTopicList(DEFAULT_TOPIC);
       } else {
         refreshAddFormSubtopicList(currentTopic, currentSubTopic);
       }
+
       void renderWordList();
       updateDuplicateStatus();
     } else if (activePage === 'page-learn') {
@@ -2709,15 +3453,32 @@ async function initializeApp() {
       renderTestState();
     }
   });
-  await migrateLocalStorageToFirestore();
-  await ensureVocabularyLoaded();
-  await ensurePreferencesLoaded();
-  await loadSoundSetting();
+  syncVocabularyButton?.addEventListener('click', async () => {
+    setSyncStatus('syncing');
+    await refreshVocabularySync(getCurrentLanguage());
+    const syncError = getVocabularySyncError();
+    if (syncError) {
+      setSyncStatus('error', syncError.message);
+    } else if (isVocabularySyncInitialized()) {
+      setSyncStatus('synced', `${loadVocabulary().length} mục`);
+    } else {
+      setSyncStatus('synced', `${loadVocabulary().length} mục • dữ liệu ngoại tuyến`);
+    }
+    refreshAddFormTopicList();
+    refreshFilterControls();
+    renderWordList();
+    renderLearnSelection();
+    renderTestState();
+  });
+  const cachedVocabularyCount = loadVocabulary().length;
+  setSyncStatus(cachedVocabularyCount ? 'synced' : 'syncing', cachedVocabularyCount ? `${cachedVocabularyCount} mục • đang đồng bộ nền` : '');
+  void loadSoundSetting();
   renderLanguageSelector();
   renderMeaningLanguageSelector();
   updateDynamicLabels();
   refreshAddFormTopicList();
   refreshFilterControls();
+  updateVocabularyStatistics(loadVocabulary());
   renderWordList();
   renderLearnSelection();
   renderTestState();
@@ -2725,6 +3486,25 @@ async function initializeApp() {
   speakingModeWrapper?.classList.add('hidden');
   dictationModeWrapper?.classList.add('hidden');
   showPage('add');
+
+  const startupVocabularyCount = loadVocabulary().length;
+  setSyncStatus(startupVocabularyCount ? 'synced' : 'syncing', startupVocabularyCount ? `${startupVocabularyCount} mục • đang đồng bộ nền` : '');
+  void ensurePreferencesLoaded();
+  void ensureVocabularyLoaded().then(() => {
+    vocabularySyncComplete = true;
+    const syncError = getVocabularySyncError();
+    if (syncError) {
+      setSyncStatus('error', syncError.message);
+    } else if (isVocabularySyncInitialized()) {
+      setSyncStatus('synced', `${loadVocabulary().length} mục`);
+      void migrateLocalStorageToFirestore(getCurrentLanguage());
+    } else {
+      const cachedCount = loadVocabulary().length;
+      setSyncStatus(cachedCount ? 'synced' : 'syncing', cachedCount ? `${cachedCount} mục • đang đồng bộ nền` : '');
+    }
+  }).catch(() => {
+    setSyncStatus('error');
+  });
 }
 
 void initializeApp();

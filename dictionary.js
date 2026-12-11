@@ -191,13 +191,26 @@ function normalizeSupportObjectItem(item) {
   }
 
   if (typeof item === 'object' && item !== null) {
-    const word = String(item.word || item.text || item.label || '').trim();
+    const word = String(item.word || item.text || item.label || item.expression || item.value || '').trim();
     if (!word) {
       return null;
     }
-    const meaning = String(item.meaning || item.translation || item.definition || '').trim();
+    const meaning = String(item.meaning || item.translation || item.definition || item.description || item.explanation || '').trim();
     const type = String(item.type || item.partOfSpeech || item.pos || '').trim();
-    return type ? { word, meaning, type } : { word, meaning };
+    const ipa = String(item.ipa || item.pronunciation || '').trim();
+    const cefr = String(item.cefr || item.level || '').trim();
+    const example = String(item.example || item.shortExample || item.sample || '').trim();
+    const normalized = type ? { word, meaning, type } : { word, meaning };
+    if (ipa) {
+      normalized.ipa = ipa;
+    }
+    if (cefr) {
+      normalized.cefr = cefr;
+    }
+    if (example) {
+      normalized.example = example;
+    }
+    return normalized;
   }
 
   return null;
@@ -218,6 +231,17 @@ function normalizeSupportObjectList(value) {
   }
 
   return [];
+}
+
+function buildStringLikeSupportEntry(entry) {
+  const normalizedEntry = normalizeSupportObjectItem(entry);
+  if (!normalizedEntry || !normalizedEntry.word) {
+    return null;
+  }
+
+  const stringLikeEntry = new String(normalizedEntry.word);
+  Object.assign(stringLikeEntry, normalizedEntry);
+  return stringLikeEntry;
 }
 
 function normalizeSupportWordKey(value) {
@@ -319,7 +343,7 @@ function buildContextSummary(context = {}) {
   return parts.join(' ').toLowerCase();
 }
 
-function buildSupportPayload({ meaning = '', ipa = '', definition = '', synonyms = [], antonyms = [], collocations = [], wordFamily = [], fixedPhrases = [], basicExample = '', conversationExample = '', lessonExample = '', examples = null } = {}) {
+function buildSupportPayload({ meaning = '', ipa = '', definition = '', synonyms = [], antonyms = [], collocations = [], wordFamily = [], fixedPhrases = [], sentencePatterns = [], commonExpressions = [], commonMistakes = [], basicExample = '', conversationExample = '', lessonExample = '', examples = null } = {}) {
   const normalizedExamples = examples && typeof examples === 'object' && !Array.isArray(examples)
     ? {
         basic: String(examples.basic || '').trim(),
@@ -339,11 +363,14 @@ function buildSupportPayload({ meaning = '', ipa = '', definition = '', synonyms
     meaning: String(meaning || '').trim(),
     ipa: String(ipa || '').trim(),
     definition: String(definition || '').trim(),
-    synonyms: normalizeSupportObjectList(synonyms),
-    antonyms: normalizeSupportObjectList(antonyms),
+    synonyms: normalizeSupportObjectList(synonyms).map((entry) => buildStringLikeSupportEntry(entry)).filter(Boolean),
+    antonyms: normalizeSupportObjectList(antonyms).map((entry) => buildStringLikeSupportEntry(entry)).filter(Boolean),
     wordFamily: normalizeSupportObjectList(wordFamily),
     fixedPhrases: normalizeSupportObjectList(fixedPhrases),
-    collocations: Array.isArray(collocations) ? collocations.map((item) => String(item || '').trim()).filter(Boolean) : [],
+    collocations: normalizeSupportObjectList(collocations).map((entry) => buildStringLikeSupportEntry(entry)).filter(Boolean),
+    sentencePatterns: normalizeSupportObjectList(sentencePatterns).map((entry) => buildStringLikeSupportEntry(entry)).filter(Boolean),
+    commonExpressions: normalizeSupportObjectList(commonExpressions).map((entry) => buildStringLikeSupportEntry(entry)).filter(Boolean),
+    commonMistakes: normalizeSupportObjectList(commonMistakes).map((entry) => buildStringLikeSupportEntry(entry)).filter(Boolean),
     example: normalizedBasicExample,
     basicExample: normalizedBasicExample,
     conversationExample: normalizedConversationExample,
@@ -430,6 +457,23 @@ function buildGenericSupportData(word, context = {}) {
     ? `In ${contextLabel}, ${normalizedWord} was one of the key terms discussed in class.`
     : '';
 
+  const sentencePatterns = normalizedWord
+    ? [
+        { word: `act as + N`, meaning: 'đóng vai là ai đó', example: `She can act as a teacher.` },
+        { word: `act on + something`, meaning: 'hành động dựa trên điều gì', example: `We need to act on this issue.` },
+      ]
+    : [];
+  const commonExpressions = normalizedWord
+    ? [
+        { word: `actions speak louder than words`, meaning: 'hành động nói nhiều hơn lời nói', example: `Actions speak louder than words.` },
+      ]
+    : [];
+  const commonMistakes = normalizedWord
+    ? [
+        { word: `make an action`, meaning: 'sai', example: `We need to make an action.` },
+      ]
+    : [];
+
   return buildSupportPayload({
     meaning: baseMeaning,
     definition: baseDefinition,
@@ -438,6 +482,9 @@ function buildGenericSupportData(word, context = {}) {
     wordFamily: buildWordFamilySuggestions(normalizedWord),
     fixedPhrases: buildFixedPhraseSuggestions(normalizedWord),
     collocations: normalizedWord ? [`use ${normalizedWord} in conversation`, `${normalizedWord} appears in this topic`] : [],
+    sentencePatterns,
+    commonExpressions,
+    commonMistakes,
     basicExample,
     conversationExample,
     lessonExample,
@@ -679,8 +726,12 @@ export async function fetchWordSupportData(word, context = {}) {
       ...merged,
       synonyms: enrichedSynonyms.map((item) => item.word),
       antonyms: enrichedAntonyms.map((item) => item.word),
+      enrichedSynonyms,
+      enrichedAntonyms,
       wordFamily: merged.wordFamily || [],
       fixedPhrases: merged.fixedPhrases || [],
+      collocations: merged.collocations || [],
+      enrichedCollocations: normalizeSupportObjectList(merged.collocations).map((item) => buildStringLikeSupportEntry(item)).filter(Boolean),
     };
   }
 
@@ -693,16 +744,23 @@ export async function fetchWordSupportData(word, context = {}) {
     contextual.synonyms = uniqueSupportEntries(filterSupportEntries(contextual.synonyms, word));
     contextual.antonyms = uniqueSupportEntries(filterSupportEntries(contextual.antonyms, word));
     contextual.collocations = Array.isArray(contextual.collocations)
-      ? contextual.collocations.filter((item) => typeof item === 'string' && item.trim())
+      ? contextual.collocations.filter((item) => typeof item === 'string' ? item.trim() : (item && item.word))
       : [];
-    contextual.synonyms = await enrichSupportEntriesWithMeanings(contextual.synonyms);
-    contextual.antonyms = await enrichSupportEntriesWithMeanings(contextual.antonyms);
+    const enrichedSynonyms = await enrichSupportEntriesWithMeanings(contextual.synonyms);
+    const enrichedAntonyms = await enrichSupportEntriesWithMeanings(contextual.antonyms);
+    const enrichedCollocations = normalizeSupportObjectList(contextual.collocations)
+      .map((item) => buildStringLikeSupportEntry(item))
+      .filter(Boolean);
     return {
       ...contextual,
-      synonyms: contextual.synonyms.map((item) => item.word),
-      antonyms: contextual.antonyms.map((item) => item.word),
+      synonyms: enrichedSynonyms.map((item) => item.word),
+      antonyms: enrichedAntonyms.map((item) => item.word),
+      enrichedSynonyms,
+      enrichedAntonyms,
+      enrichedCollocations,
       wordFamily: contextual.wordFamily || [],
       fixedPhrases: contextual.fixedPhrases || [],
+      collocations: enrichedCollocations,
     };
   }
 
@@ -733,10 +791,12 @@ export async function fetchWordSupportData(word, context = {}) {
       ...payload,
       synonyms: enrichedSynonyms.map((item) => item.word),
       antonyms: enrichedAntonyms.map((item) => item.word),
-      wordFamily: payload.wordFamily || [],
-      fixedPhrases: payload.fixedPhrases || [],
       enrichedSynonyms,
       enrichedAntonyms,
+      wordFamily: payload.wordFamily || [],
+      fixedPhrases: payload.fixedPhrases || [],
+      collocations: payload.collocations || [],
+      enrichedCollocations: normalizeSupportObjectList(payload.collocations).map((item) => buildStringLikeSupportEntry(item)).filter(Boolean),
     };
   } catch (error) {
     console.warn('Support data fetch failed:', error);

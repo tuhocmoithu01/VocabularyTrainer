@@ -85,6 +85,40 @@ test('fetchWordSupportData returns word family and fixed phrases in object form'
   }
 });
 
+test('fetchWordSupportData enriches AI expansion data with structured word-family and collocation entries', async () => {
+  const suggestion = await fetchWordSupportData('explanation', {
+    language: 'english',
+    topic: 'Business English',
+    subTopic: 'Communication',
+    meaning: 'lời giải thích',
+  });
+
+  assert.ok(Array.isArray(suggestion.synonyms));
+  assert.ok(suggestion.synonyms.every((item) => item && typeof item === 'object' && item.word));
+  assert.ok(Array.isArray(suggestion.antonyms));
+  assert.ok(suggestion.antonyms.every((item) => item && typeof item === 'object' && item.word));
+  assert.ok(Array.isArray(suggestion.wordFamily));
+  assert.ok(suggestion.wordFamily.some((item) => item && typeof item === 'object' && item.type));
+  assert.ok(Array.isArray(suggestion.collocations));
+  assert.ok(suggestion.collocations.some((item) => item && typeof item === 'object' && item.word));
+});
+
+test('fetchWordSupportData includes sentence patterns, common expressions, and common mistakes', async () => {
+  const suggestion = await fetchWordSupportData('explain', {
+    language: 'english',
+    topic: 'Business English',
+    subTopic: 'Communication',
+    meaning: 'giải thích',
+  });
+
+  assert.ok(Array.isArray(suggestion.sentencePatterns));
+  assert.ok(suggestion.sentencePatterns.some((item) => item && typeof item === 'object' && item.word));
+  assert.ok(Array.isArray(suggestion.commonExpressions));
+  assert.ok(suggestion.commonExpressions.some((item) => item && typeof item === 'object' && item.word));
+  assert.ok(Array.isArray(suggestion.commonMistakes));
+  assert.ok(suggestion.commonMistakes.some((item) => item && typeof item === 'object' && item.word));
+});
+
 test('fetchWordSupportData keeps the meaning in Vietnamese and the other fields in English', async () => {
   const suggestion = await fetchWordSupportData('problem', {
     language: 'english',

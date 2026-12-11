@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createVocabularyEntry, DEFAULT_TYPE, loadSubTopics, saveSubTopics } from '../storage.js';
+import {
+  createVocabularyEntry,
+  DEFAULT_TYPE,
+  loadSubTopics,
+  raceVocabularySnapshots,
+  reconcileVocabularySnapshot,
+  saveSubTopics,
+} from '../storage.js';
 import { getCurrentLanguage, getLanguageOptions, setCurrentLanguage } from '../language-manager.js';
 import { getVocabularyCollection, getSettingsCollection } from '../data-access.js';
 
@@ -51,6 +58,36 @@ test('createVocabularyEntry preserves word family and fixed phrases as object ar
 
   assert.deepEqual(entry.wordFamily, [{ word: 'explanatory', meaning: 'mang tính giải thích', type: 'Tính từ' }]);
   assert.deepEqual(entry.fixedPhrases, [{ word: 'give an explanation', meaning: 'đưa ra lời giải thích' }]);
+});
+
+test('createVocabularyEntry preserves the new AI expansion sections', () => {
+  const entry = createVocabularyEntry(
+    'act',
+    'hành động',
+    'This is a basic example.',
+    '/ækt/',
+    'Education',
+    'School',
+    'Word',
+    {},
+    ['behave'],
+    ['ignore'],
+    'to do something',
+    [],
+    '',
+    '',
+    '',
+    null,
+    [],
+    [],
+    [{ word: 'act as + N', meaning: 'đóng vai là ai đó', example: 'She can act as a teacher.' }],
+    [{ word: 'actions speak louder than words', meaning: 'hành động nói nhiều hơn lời nói', example: 'Actions speak louder than words.' }],
+    [{ word: 'make an action', meaning: 'sai', example: 'We need to make an action.' }],
+  );
+
+  assert.deepEqual(entry.sentencePatterns, [{ word: 'act as + N', meaning: 'đóng vai là ai đó', example: 'She can act as a teacher.' }]);
+  assert.deepEqual(entry.commonExpressions, [{ word: 'actions speak louder than words', meaning: 'hành động nói nhiều hơn lời nói', example: 'Actions speak louder than words.' }]);
+  assert.deepEqual(entry.commonMistakes, [{ word: 'make an action', meaning: 'sai', example: 'We need to make an action.' }]);
 });
 
 test('createVocabularyEntry normalizes the compact Examples structure', () => {
@@ -114,4 +151,22 @@ test('language manager switches collections by language and exposes options', ()
   assert.equal(getVocabularyCollection('japanese'), 'words_japanese');
   assert.equal(getSettingsCollection('japanese'), 'preferences_japanese');
   assert.ok(getLanguageOptions().some((language) => language.code === 'english'));
+});
+
+test('cached Firestore snapshots preserve offline vocabulary until server data arrives', () => {
+  const offlineVocabulary = [{ word: 'remember', meaning: 'ghi nhớ' }];
+
+  assert.deepEqual(reconcileVocabularySnapshot(offlineVocabulary, [], true), offlineVocabulary);
+  assert.deepEqual(reconcileVocabularySnapshot(offlineVocabulary, [], false), []);
+  assert.deepEqual(
+    reconcileVocabularySnapshot(offlineVocabulary, [{ word: 'server', meaning: 'máy chủ' }], false),
+    [{ word: 'server', meaning: 'máy chủ' }],
+  );
+});
+
+test('vocabulary sync timeout rejects even when a snapshot request never settles', async () => {
+  const unavailableRequest = Promise.reject(new Error('network unavailable'));
+  const hangingRequest = new Promise(() => {});
+
+  await assert.rejects(raceVocabularySnapshots([unavailableRequest, hangingRequest], 5), /Vocabulary sync timed out/);
 });
