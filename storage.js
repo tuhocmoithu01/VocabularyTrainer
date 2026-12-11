@@ -10,7 +10,9 @@ export const DEFAULT_TYPE = 'Word';
 const SOUND_ENABLED_KEY = 'soundEnabled';
 const TOPICS_KEY = 'topics';
 const SUBTOPICS_KEY = 'subTopics';
+const DELETED_WORDS_KEY = 'deletedWords';
 const VOCABULARY_OFFLINE_CACHE_KEY_PREFIX = 'vocabularyTrainer.vocabulary';
+const VOCABULARY_OFFLINE_BACKUP_KEY_PREFIX = 'vocabularyTrainer.vocabulary.backup';
 const PREFERENCES_OFFLINE_CACHE_KEY_PREFIX = 'vocabularyTrainer.preferences';
 const LEGACY_VOCABULARY_CACHE_KEY = 'vocabularyTrainer.vocabulary';
 const LEGACY_PREFERENCES_CACHE_KEY = 'vocabularyTrainer.preferences';
@@ -19,6 +21,7 @@ let vocabularyCache = [];
 let topicsCache = [];
 let subTopicsCache = [];
 let soundPreferenceCache = true;
+let deletedWordsCache = [];
 let firestoreInitialized = false;
 let vocabularySyncError = null;
 let firestoreSyncPromise = null;
@@ -44,6 +47,7 @@ if (typeof window !== 'undefined') {
     ? initialPreferences.subTopics
     : (vocabularyCache.length ? deriveSubTopics(vocabularyCache) : [DEFAULT_SUBTOPIC]);
   soundPreferenceCache = initialPreferences.soundEnabled;
+  deletedWordsCache = initialPreferences.deletedWords;
 }
 
 function notifyVocabularyChange() {
@@ -108,6 +112,10 @@ function getVocabularyCacheKey(language = activeLanguage) {
   return `${VOCABULARY_OFFLINE_CACHE_KEY_PREFIX}.${getLanguageKey(language)}`;
 }
 
+function getVocabularyBackupKey(language = activeLanguage) {
+  return `${VOCABULARY_OFFLINE_BACKUP_KEY_PREFIX}.${getLanguageKey(language)}`;
+}
+
 function getPreferencesCacheKey(language = activeLanguage) {
   return `${PREFERENCES_OFFLINE_CACHE_KEY_PREFIX}.${getLanguageKey(language)}`;
 }
@@ -117,15 +125,25 @@ function readOfflineVocabularyState(language = activeLanguage) {
     getVocabularyCacheKey(language),
     language === 'english' ? LEGACY_VOCABULARY_CACHE_KEY : `${LEGACY_VOCABULARY_CACHE_KEY}.${language}`,
   ];
-
+  const combined = new Map();
   for (const key of keys) {
     const cached = readOfflineJson(key);
-    if (Array.isArray(cached)) {
-      return cached;
-    }
+    if (!Array.isArray(cached)) continue;
+    cached.forEach((entry) => {
+      const keyValue = normalizeWordKey(entry?.word);
+      if (keyValue) combined.set(keyValue, { ...combined.get(keyValue), ...entry });
+    });
   }
 
-  return [];
+  const backup = readOfflineJson(getVocabularyBackupKey(language));
+  if (Array.isArray(backup)) {
+    backup.forEach((entry) => {
+      const keyValue = normalizeWordKey(entry?.word);
+      if (keyValue) combined.set(keyValue, { ...entry, ...combined.get(keyValue) });
+    });
+  }
+
+  return [...combined.values()];
 }
 
 function readOfflinePreferencesState(language = activeLanguage) {
@@ -141,15 +159,19 @@ function readOfflinePreferencesState(language = activeLanguage) {
         topics: Array.isArray(cached.topics) ? cached.topics : [],
         subTopics: Array.isArray(cached.subTopics) ? cached.subTopics : [],
         soundEnabled: typeof cached.soundEnabled === 'boolean' ? cached.soundEnabled : true,
+        deletedWords: Array.isArray(cached.deletedWords) ? cached.deletedWords : [],
       };
     }
   }
 
-  return { topics: [], subTopics: [], soundEnabled: true };
+  return { topics: [], subTopics: [], soundEnabled: true, deletedWords: [] };
 }
 
 function persistVocabularyOfflineCache(words = vocabularyCache, language = activeLanguage) {
   const normalizedWords = normalizeVocabularyList(words, language);
+  if (normalizedWords.length > 0) {
+    writeOfflineJson(getVocabularyBackupKey(language), normalizedWords);
+  }
   writeOfflineJson(getVocabularyCacheKey(language), normalizedWords);
   if (language === 'english') {
     writeOfflineJson(LEGACY_VOCABULARY_CACHE_KEY, normalizedWords);
@@ -161,12 +183,31 @@ function persistPreferencesOfflineCache(language = activeLanguage) {
     topics: [...topicsCache],
     subTopics: [...subTopicsCache],
     soundEnabled: soundPreferenceCache,
+    deletedWords: [...deletedWordsCache],
   };
 
   writeOfflineJson(getPreferencesCacheKey(language), payload);
   if (language === 'english') {
     writeOfflineJson(LEGACY_PREFERENCES_CACHE_KEY, payload);
   }
+}
+
+function markWordDeleted(word, language = activeLanguage) {
+  const normalizedWord = normalizeWordKey(word);
+  if (!normalizedWord) {
+    return;
+  }
+  deletedWordsCache = [...new Set([...deletedWordsCache, normalizedWord])];
+  persistPreferencesOfflineCache(language);
+}
+
+function clearWordDeletion(word, language = activeLanguage) {
+  const normalizedWord = normalizeWordKey(word);
+  if (!normalizedWord) {
+    return;
+  }
+  deletedWordsCache = deletedWordsCache.filter((storedWord) => normalizeWordKey(storedWord) !== normalizedWord);
+  persistPreferencesOfflineCache(language);
 }
 
 function deriveTopics(words) {
@@ -436,6 +477,7 @@ function applyLanguageState(language) {
   topicsCache = offlinePreferences.topics.length ? offlinePreferences.topics : (vocabularyCache.length ? deriveTopics(vocabularyCache) : [DEFAULT_TOPIC]);
   subTopicsCache = offlinePreferences.subTopics.length ? offlinePreferences.subTopics : (vocabularyCache.length ? deriveSubTopics(vocabularyCache) : [DEFAULT_SUBTOPIC]);
   soundPreferenceCache = typeof offlinePreferences.soundEnabled === 'boolean' ? offlinePreferences.soundEnabled : true;
+  deletedWordsCache = Array.isArray(offlinePreferences.deletedWords) ? offlinePreferences.deletedWords : [];
   persistVocabularyOfflineCache(vocabularyCache, normalizedLanguage);
   persistPreferencesOfflineCache(normalizedLanguage);
   notifyVocabularyChange();
@@ -444,6 +486,7 @@ function applyLanguageState(language) {
 
 async function writeWordDocument(entry) {
   const normalized = buildEntryWithDocId(entry, vocabularyCache, activeLanguage);
+  clearWordDeletion(normalized.word, activeLanguage);
   const db = await getDb();
   if (!db) {
     const existingEntries = vocabularyCache.filter((candidate) => normalizeWordKey(candidate.word) !== normalizeWordKey(normalized.word));
@@ -458,13 +501,15 @@ async function writeWordDocument(entry) {
   const collectionName = getVocabularyCollection(activeLanguage);
   const docId = resolveEntryDocumentId(normalized);
   await setDoc(doc(db, collectionName, docId || normalizeWordKey(normalized.word)), toFirestorePayload(normalized), { merge: true });
+  await setDoc(doc(db, getSettingsCollection(activeLanguage), DELETED_WORDS_KEY), { value: deletedWordsCache }, { merge: true });
   return normalized;
 }
 
 async function deleteWordDocument(entryOrWord) {
   const db = await getDb();
+  const normalizedWord = typeof entryOrWord === 'string' ? entryOrWord : entryOrWord?.word;
+  markWordDeleted(normalizedWord, activeLanguage);
   if (!db) {
-    const normalizedWord = typeof entryOrWord === 'string' ? entryOrWord : entryOrWord?.word;
     const existingEntries = vocabularyCache.filter((currentEntry) => normalizeWordKey(currentEntry.word) !== normalizeWordKey(normalizedWord));
     updateDerivedCaches(existingEntries, activeLanguage);
     persistVocabularyOfflineCache(existingEntries, activeLanguage);
@@ -472,7 +517,7 @@ async function deleteWordDocument(entryOrWord) {
     return;
   }
 
-  const { deleteDoc, doc } = await getFirestoreHelpers(activeLanguage);
+  const { deleteDoc, doc, setDoc } = await getFirestoreHelpers(activeLanguage);
   const matchingEntry = typeof entryOrWord === 'string'
     ? vocabularyCache.find((currentEntry) => normalizeWordKey(currentEntry.word) === normalizeWordKey(entryOrWord))
     : entryOrWord;
@@ -482,6 +527,7 @@ async function deleteWordDocument(entryOrWord) {
   }
 
   await deleteDoc(doc(db, getVocabularyCollection(activeLanguage), docId));
+  await setDoc(doc(db, getSettingsCollection(activeLanguage), DELETED_WORDS_KEY), { value: deletedWordsCache }, { merge: true });
 }
 
 async function attachVocabularyListener(language = activeLanguage) {
@@ -517,6 +563,7 @@ async function attachVocabularyListener(language = activeLanguage) {
           readOfflineVocabularyState(normalizedLanguage),
           loadedEntries,
           snapshot.metadata?.fromCache === true,
+          deletedWordsCache,
         );
         updateDerivedCaches(snapshotEntries, normalizedLanguage);
         persistVocabularyOfflineCache(snapshotEntries, normalizedLanguage);
@@ -542,16 +589,17 @@ async function attachVocabularyListener(language = activeLanguage) {
   return vocabularyListenerPromise;
 }
 
-function mergeVocabularyEntries(localEntries, remoteEntries) {
+function mergeVocabularyEntries(localEntries, remoteEntries, tombstones = []) {
+  const deletedKeys = new Set((tombstones || []).map((word) => normalizeWordKey(word)).filter(Boolean));
   const entriesByWord = new Map(
     (localEntries || [])
-      .filter((entry) => normalizeWordKey(entry.word))
+      .filter((entry) => normalizeWordKey(entry.word) && !deletedKeys.has(normalizeWordKey(entry.word)))
       .map((entry) => [normalizeWordKey(entry.word), entry]),
   );
 
   (remoteEntries || []).forEach((entry) => {
     const key = normalizeWordKey(entry.word);
-    if (key) {
+    if (key && !deletedKeys.has(key)) {
       entriesByWord.set(key, { ...entriesByWord.get(key), ...entry });
     }
   });
@@ -559,8 +607,8 @@ function mergeVocabularyEntries(localEntries, remoteEntries) {
   return [...entriesByWord.values()];
 }
 
-export function reconcileVocabularySnapshot(localEntries, snapshotEntries, fromCache) {
-  return fromCache ? mergeVocabularyEntries(localEntries, snapshotEntries) : [...snapshotEntries];
+export function reconcileVocabularySnapshot(localEntries, snapshotEntries, fromCache, tombstones = []) {
+  return mergeVocabularyEntries(localEntries, snapshotEntries, tombstones);
 }
 
 export function getVocabularySyncError() {
@@ -597,8 +645,14 @@ async function syncVocabularyFromFirestore(language = activeLanguage) {
     };
   }).then((snapshot) => {
     if (activeLanguage === language) {
-      updateDerivedCaches(snapshot.entries, language);
-      persistVocabularyOfflineCache(snapshot.entries, language);
+      const reconciledEntries = reconcileVocabularySnapshot(
+        readOfflineVocabularyState(language),
+        snapshot.entries,
+        false,
+        deletedWordsCache,
+      );
+      updateDerivedCaches(reconciledEntries, language);
+      persistVocabularyOfflineCache(reconciledEntries, language);
       firestoreInitialized = true;
       vocabularySyncError = null;
       notifyVocabularyChange();
@@ -610,8 +664,14 @@ async function syncVocabularyFromFirestore(language = activeLanguage) {
     const snapshot = await raceVocabularySnapshots([sdkSnapshotPromise]);
 
     if (activeLanguage === language) {
-      updateDerivedCaches(snapshot.entries, language);
-      persistVocabularyOfflineCache(snapshot.entries, language);
+      const reconciledEntries = reconcileVocabularySnapshot(
+        readOfflineVocabularyState(language),
+        snapshot.entries,
+        false,
+        deletedWordsCache,
+      );
+      updateDerivedCaches(reconciledEntries, language);
+      persistVocabularyOfflineCache(reconciledEntries, language);
       firestoreInitialized = true;
       vocabularySyncError = null;
       notifyVocabularyChange();
@@ -639,6 +699,7 @@ async function attachPreferencesListener(language = activeLanguage) {
     topicsCache = offlinePreferences.topics.length ? offlinePreferences.topics : (vocabularyCache.length ? deriveTopics(vocabularyCache) : [DEFAULT_TOPIC]);
     subTopicsCache = offlinePreferences.subTopics.length ? offlinePreferences.subTopics : (vocabularyCache.length ? deriveSubTopics(vocabularyCache) : [DEFAULT_SUBTOPIC]);
     soundPreferenceCache = typeof offlinePreferences.soundEnabled === 'boolean' ? offlinePreferences.soundEnabled : true;
+    deletedWordsCache = Array.isArray(offlinePreferences.deletedWords) ? offlinePreferences.deletedWords : [];
     persistPreferencesOfflineCache(normalizedLanguage);
     notifyVocabularyChange();
     return Promise.resolve({ topics: [...topicsCache], subTopics: [...subTopicsCache], soundEnabled: soundPreferenceCache });
@@ -665,6 +726,14 @@ async function attachPreferencesListener(language = activeLanguage) {
 
         const storedSoundValue = preferenceValues[SOUND_ENABLED_KEY]?.value;
         soundPreferenceCache = typeof storedSoundValue === 'boolean' ? storedSoundValue : true;
+        const storedDeletedWords = preferenceValues[DELETED_WORDS_KEY]?.value;
+        deletedWordsCache = Array.isArray(storedDeletedWords)
+          ? [...new Set(storedDeletedWords.map((word) => normalizeWordKey(word)).filter(Boolean))]
+          : deletedWordsCache;
+        if (deletedWordsCache.length) {
+          vocabularyCache = vocabularyCache.filter((entry) => !deletedWordsCache.includes(normalizeWordKey(entry.word)));
+          persistVocabularyOfflineCache(vocabularyCache, normalizedLanguage);
+        }
         persistPreferencesOfflineCache(normalizedLanguage);
         notifyVocabularyChange();
         resolve({ topics: [...topicsCache], subTopics: [...subTopicsCache], soundEnabled: soundPreferenceCache });
@@ -813,13 +882,18 @@ export async function migrateLocalStorageToFirestore(languageCode = getCurrentLa
     ]);
 
     const firestoreWords = wordSnapshot.docs.map((docSnapshot) => normalizeVocabularyEntry({ ...docSnapshot.data(), docId: docSnapshot.id, language }, language));
+    const tombstones = Array.isArray(deletedWordsCache)
+      ? deletedWordsCache.map((word) => normalizeWordKey(word)).filter(Boolean)
+      : [];
     const serverWordsByKey = new Map(
       firestoreWords
         .filter((entry) => normalizeWordKey(entry.word))
+        .filter((entry) => !tombstones.includes(normalizeWordKey(entry.word)))
         .map((entry) => [normalizeWordKey(entry.word), entry]),
     );
     const missingWords = localData.vocabulary
       .map((entry) => normalizeVocabularyEntry({ ...entry, language }, language))
+      .filter((entry) => !tombstones.includes(normalizeWordKey(entry.word)))
       .filter((entry) => !serverWordsByKey.has(normalizeWordKey(entry.word)));
     const mergedWords = [...firestoreWords, ...missingWords];
 
@@ -827,6 +901,13 @@ export async function migrateLocalStorageToFirestore(languageCode = getCurrentLa
     const existingTopics = Array.isArray(firestorePreferenceValues[TOPICS_KEY]?.value) ? firestorePreferenceValues[TOPICS_KEY].value : [];
     const existingSubTopics = Array.isArray(firestorePreferenceValues[SUBTOPICS_KEY]?.value) ? firestorePreferenceValues[SUBTOPICS_KEY].value : [];
     const existingSoundValue = firestorePreferenceValues[SOUND_ENABLED_KEY]?.value;
+    const existingDeletedWords = Array.isArray(firestorePreferenceValues[DELETED_WORDS_KEY]?.value)
+      ? firestorePreferenceValues[DELETED_WORDS_KEY].value
+      : [];
+    deletedWordsCache = [...new Set([
+      ...existingDeletedWords.map((word) => normalizeWordKey(word)).filter(Boolean),
+      ...deletedWordsCache.map((word) => normalizeWordKey(word)).filter(Boolean),
+    ])];
     const nextTopics = [...new Set([
       ...existingTopics.map((topic) => String(topic).trim()).filter(Boolean),
       ...localData.topics.map((topic) => String(topic).trim()).filter(Boolean),
@@ -851,6 +932,9 @@ export async function migrateLocalStorageToFirestore(languageCode = getCurrentLa
     if (typeof existingSoundValue !== 'boolean' && typeof localData.soundEnabled === 'boolean') {
       await setDoc(doc(db, getSettingsCollection(language), SOUND_ENABLED_KEY), { value: localData.soundEnabled }, { merge: true });
     }
+    if (deletedWordsCache.length) {
+      await setDoc(doc(db, getSettingsCollection(language), DELETED_WORDS_KEY), { value: deletedWordsCache }, { merge: true });
+    }
 
     if (language === activeLanguage) {
       updateDerivedCaches(mergedWords, language);
@@ -865,6 +949,7 @@ export async function migrateLocalStorageToFirestore(languageCode = getCurrentLa
         topics: nextTopics,
         subTopics: nextSubTopics,
         soundEnabled: nextSoundEnabled,
+        deletedWords: deletedWordsCache,
       };
       const preferencesKey = `${PREFERENCES_OFFLINE_CACHE_KEY_PREFIX}.${language}`;
       writeOfflineJson(preferencesKey, preferencePayload);

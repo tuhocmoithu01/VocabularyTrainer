@@ -157,10 +157,19 @@ test('cached Firestore snapshots preserve offline vocabulary until server data a
   const offlineVocabulary = [{ word: 'remember', meaning: 'ghi nhớ' }];
 
   assert.deepEqual(reconcileVocabularySnapshot(offlineVocabulary, [], true), offlineVocabulary);
-  assert.deepEqual(reconcileVocabularySnapshot(offlineVocabulary, [], false), []);
+  assert.deepEqual(reconcileVocabularySnapshot(offlineVocabulary, [], false), offlineVocabulary);
   assert.deepEqual(
     reconcileVocabularySnapshot(offlineVocabulary, [{ word: 'server', meaning: 'máy chủ' }], false),
-    [{ word: 'server', meaning: 'máy chủ' }],
+    [{ word: 'remember', meaning: 'ghi nhớ' }, { word: 'server', meaning: 'máy chủ' }],
+  );
+  assert.deepEqual(
+    reconcileVocabularySnapshot(
+      offlineVocabulary,
+      [{ word: 'remember', meaning: 'máy chủ' }],
+      false,
+      ['remember'],
+    ),
+    [],
   );
 });
 

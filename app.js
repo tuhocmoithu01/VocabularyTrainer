@@ -29,7 +29,7 @@ import {
   DEFAULT_SUBTOPIC,
   DEFAULT_TYPE,
   normalizeWordKey,
-} from './storage.js?v=20261212-6';
+} from './storage.js?v=20261212-7';
 import { getCurrentLanguage, getLanguageLabel, getLanguageOptions, setCurrentLanguage } from './language-manager.js';
 import { buildMeaningMap, getCurrentMeaningLanguage, getDisplayConfig, getMeaningDisplayValue, getMeaningLanguageOptions, getMeaningValue, setCurrentMeaningLanguage } from './language-config.js';
 import { fetchWordIpa, fetchWordSupportData, enrichSupportEntriesWithMeanings } from './dictionary.js';
@@ -43,7 +43,7 @@ import {
 } from './learn.js';
 import { buildTestQueue, filterWordSuggestions } from './test.js';
 import { playAudioFeedback } from './sound.js';
-import { loadSoundEnabled, saveSoundEnabled } from './storage.js?v=20261212-6';
+import { loadSoundEnabled, saveSoundEnabled } from './storage.js?v=20261212-7';
 import { createAutoNextController } from './auto-next.js';
 import {
   getSpeechRecognitionConstructor,
