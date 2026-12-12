@@ -7,7 +7,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <link rel="stylesheet" href="style.css?v=20261204-5" />
+  <link rel="stylesheet" href="style.css?v=20261213-4" />
 </head>
 <body>
   <div class="app-shell">
@@ -35,6 +35,20 @@
         <input type="file" id="import-vocabulary-file" accept="application/json,.json" hidden />
       </nav>
     </header>
+    <nav class="mobile-bottom-nav" aria-label="Điều hướng chính">
+      <button type="button" class="mobile-nav-button active" data-page="add">
+        <span aria-hidden="true">＋</span>
+        <strong>Thêm</strong>
+      </button>
+      <button type="button" class="mobile-nav-button" data-page="learn">
+        <span aria-hidden="true">✎</span>
+        <strong>Luyện</strong>
+      </button>
+      <button type="button" class="mobile-nav-button" data-page="test">
+        <span aria-hidden="true">✓</span>
+        <strong>Test</strong>
+      </button>
+    </nav>
 
     <section class="statistics-bar" aria-label="Thống kê bộ từ vựng">
       <div class="stat-card">
@@ -120,7 +134,7 @@
                 <button type="button" id="delete-topic" class="icon-button" aria-label="Delete topic">🗑</button>
               </div>
             </div>
-            <div class="field-card field-card-with-actions">
+            <div class="field-card field-card-with-actions detailed-only">
               <label>
                 <span>Sub Topic</span>
                 <select id="input-subtopic" name="subTopic"></select>
@@ -135,7 +149,7 @@
               <label><input type="radio" name="add-input-mode" value="manual" checked /> Thủ công</label>
               <label><input type="radio" name="add-input-mode" value="auto" /> Tự động</label>
             </fieldset>
-            <label>
+            <label class="detailed-only">
               <span>Type</span>
               <select id="input-type" name="type">
                 <option value="Word" selected>Word</option>
@@ -148,9 +162,12 @@
             </label>
             <label>
               <span data-field-label="term">Term</span>
-              <div class="word-input-wrapper">
-                <input type="text" id="input-word" name="word" required autocomplete="off" />
-                <ul id="word-suggestions" class="suggestions-list hidden" role="listbox" aria-label="Term suggestions"></ul>
+              <div class="quick-word-row">
+                <div class="word-input-wrapper">
+                  <input type="text" id="input-word" name="word" required autocomplete="off" />
+                  <ul id="word-suggestions" class="suggestions-list hidden" role="listbox" aria-label="Term suggestions"></ul>
+                </div>
+                <button type="button" id="quick-ai-generate" class="quick-ai-button" aria-label="Dùng AI điền dữ liệu từ">✦ <span>AI điền</span></button>
               </div>
               <div id="duplicate-status" class="duplicate-status hidden" aria-live="polite"></div>
               <div id="duplicate-card" class="duplicate-card hidden"></div>
@@ -247,6 +264,12 @@
                   <option value="Word">Word</option>
                   <option value="Phrase">Phrase</option>
                 </select>
+              </label>
+            </div>
+            <div class="field-card word-search-card">
+              <label for="word-search">
+                <span>Tìm từ</span>
+                <input type="search" id="word-search" placeholder="Nhập từ hoặc nghĩa..." autocomplete="off" />
               </label>
             </div>
           </div>
@@ -367,8 +390,35 @@
             <div class="field-card">
               <span class="label">Chọn chế độ</span>
               <div class="button-row" id="test-mode-picker">
+                <button type="button" id="test-mode-game" class="secondary-button" data-mode="game">🎮 Trò chơi từ vựng</button>
+                <button type="button" id="test-mode-typing-arcade" class="secondary-button" data-mode="typing-arcade">🚀 Luyện Gõ 10 Ngón</button>
                 <button type="button" id="test-mode-speaking" class="secondary-button" data-mode="speaking">🎤 Speaking Test</button>
                 <button type="button" id="test-mode-dictation" class="secondary-button" data-mode="dictation">✍️ Dictation Test</button>
+              </div>
+              <div id="game-format-picker" class="button-row hidden" aria-label="Kiểu chơi">
+                <button type="button" id="game-format-choice" class="secondary-button active-mode" aria-pressed="true">🧩 Chọn đáp án</button>
+                <button type="button" id="game-format-typing" class="secondary-button" aria-pressed="false">⌨️ Gõ từ</button>
+                <button type="button" id="game-format-arcade" class="secondary-button" aria-pressed="false">🚀 Bắn từ (10 ngón)</button>
+              </div>
+              <div id="typing-arcade-settings" class="typing-arcade-settings hidden">
+                <label>
+                  <span>Số từ rơi cùng lúc mỗi đợt</span>
+                  <select id="typing-arcade-start-count">
+                    <option value="1">1 từ</option>
+                    <option value="2" selected>2 từ</option>
+                    <option value="3">3 từ</option>
+                    <option value="4">4 từ</option>
+                    <option value="5">5 từ</option>
+                    <option value="6">6 từ</option>
+                    <option value="7">7 từ</option>
+                    <option value="8">8 từ</option>
+                  </select>
+                </label>
+                <label class="typing-arcade-auto-setting">
+                  <input id="typing-arcade-auto-increase" type="checkbox" checked />
+                  <span>Tăng thêm 1 từ sau mỗi đợt (tối đa 8)</span>
+                </label>
+                <p>Một đợt kết thúc khi xử lý hết các từ đang rơi.</p>
               </div>
               <label class="hidden" id="speaking-mode-wrapper">
                 <span>Speaking Mode</span>
@@ -417,12 +467,18 @@
           </div>
 
           <div class="word-card test-card">
+            <div id="test-game-hud" class="test-game-hud hidden">
+              <div class="game-stat"><span>❤️ Mạng</span><strong id="test-game-hearts">3</strong></div>
+              <div class="game-stat"><span>🔥 Chuỗi</span><strong id="test-game-streak">0</strong></div>
+              <div class="game-stat"><span>⭐ XP</span><strong id="test-game-xp">0</strong></div>
+              <div class="game-stat game-timer" id="test-game-timer-stat"><span>⏱️ Thời gian</span><strong id="test-game-time">30s</strong></div>
+            </div>
             <div class="card-row">
               <span class="label">Instruction</span>
               <p id="test-meaning"></p>
             </div>
             <div class="card-row">
-              <span class="label">Prompt</span>
+              <span class="label" id="test-prompt-label">Prompt</span>
               <p id="test-example"></p>
             </div>
             <!-- Pronunciation Result Card -->
@@ -452,6 +508,7 @@
               <span id="test-input-label">Gõ từ</span>
               <input type="text" id="test-answer" autocomplete="off" />
             </label>
+            <div id="test-game-choices" class="test-game-choices hidden"></div>
             <div class="button-row test-actions">
               <label class="speed-control">
                 <span>Speed</span>
@@ -463,9 +520,9 @@
                   <option value="1.5">1.5x</option>
                 </select>
               </label>
-              <button id="test-listen" class="secondary-button">🔊 Listen</button>
+              <button id="test-listen" class="secondary-button test-listen-button">🔊 Nghe phát âm</button>
               <button id="test-listen-slow" class="secondary-button hidden">🐢 Slow</button>
-              <button id="test-record" class="secondary-button">🎤 Record</button>
+              <button id="test-record" class="primary-button test-record-button">🎙 Nhấn để nói</button>
               <button id="test-stop-record" class="secondary-button hidden">⏹ Stop</button>
               <button id="test-submit" class="primary-button hidden">Kiểm tra</button>
               <button id="test-next" class="secondary-button hidden">⏭ Next</button>
@@ -474,6 +531,50 @@
             </div>
             <div id="test-message" class="feedback" aria-live="polite"></div>
           </div>
+
+          <section id="typing-arcade" class="typing-arcade hidden" aria-label="Trò chơi gõ từ vựng 10 ngón">
+            <header class="typing-arcade-header">
+              <div>
+                <h3>🚀 Luyện Gõ 10 Ngón</h3>
+                <p>Gõ từ vựng đang rơi để bắn trúng mục tiêu!</p>
+              </div>
+              <div class="typing-arcade-stats">
+                <span>🏆 <strong id="typing-arcade-score">0</strong> XP</span>
+                <span>❤️ <strong id="typing-arcade-lives">3</strong></span>
+                <span>🔥 <strong id="typing-arcade-streak">0</strong></span>
+                <span>⏱️ <strong id="typing-arcade-time">30s</strong></span>
+                <span>🚀 <strong id="typing-arcade-speed">x1.0</strong></span>
+                <button id="typing-arcade-pause" class="typing-arcade-pause" type="button" aria-pressed="false">⏸ Tạm ngừng</button>
+              </div>
+            </header>
+            <div class="typing-arcade-progress">
+              <span id="typing-arcade-level">Đợt 1 • 2 từ</span>
+              <div class="typing-arcade-progress-track"><span id="typing-arcade-progress-fill"></span></div>
+            </div>
+            <div id="typing-arcade-playfield" class="typing-arcade-playfield">
+              <div class="typing-arcade-stars" aria-hidden="true"></div>
+              <div class="typing-arcade-planet" aria-hidden="true">🪐</div>
+              <div id="typing-arcade-target-layer" class="typing-arcade-target-layer"></div>
+              <div id="typing-arcade-laser" class="typing-arcade-laser" aria-hidden="true"></div>
+              <div id="typing-arcade-pause-overlay" class="typing-arcade-pause-overlay hidden">
+                <strong>⏸ Đã tạm ngừng</strong>
+                <span>Nhấn “Tiếp tục” để chơi tiếp</span>
+              </div>
+              <div class="typing-arcade-ground" aria-hidden="true"></div>
+              <div class="typing-arcade-ship" aria-hidden="true">🚀</div>
+            </div>
+            <div class="typing-arcade-console">
+              <div class="typing-arcade-prompt">
+                <span>Nghĩa của từ</span>
+                <strong id="typing-arcade-meaning">Sẵn sàng!</strong>
+                <small id="typing-arcade-finger-hint">Đặt tay lên hàng phím cơ sở: ASDF – JKL;</small>
+              </div>
+              <label class="typing-arcade-input-label" for="typing-arcade-input">Gõ từ đang rơi</label>
+              <input id="typing-arcade-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Bắt đầu gõ..." />
+              <div id="typing-arcade-keyboard" class="typing-arcade-keyboard" aria-hidden="true"></div>
+              <p id="typing-arcade-message" class="typing-arcade-message" aria-live="polite">Mỗi từ bắt đầu với 12 giây; tốc độ tăng sau mỗi lượt. Gõ chính xác để ghi điểm!</p>
+            </div>
+          </section>
 
           <div id="test-summary" class="summary-card hidden">
             <h3>Kết thúc test</h3>
@@ -486,12 +587,12 @@
     </main>
   </div>
 
-  <script type="module" src="app.js?v=20261212-9"></script>
-  <script type="module" src="bulk-import.js?v=20261212-9"></script>
+  <script type="module" src="app.js?v=20261213-4"></script>
+  <script type="module" src="bulk-import.js?v=20261213-vocab-game-1"></script>
   <script>
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
-        navigator.serviceWorker.register('/service-worker.js?v=20261212-9').catch(() => {});
+        navigator.serviceWorker.register('/service-worker.js?v=20261213-4').catch(() => {});
       });
     }
   </script>

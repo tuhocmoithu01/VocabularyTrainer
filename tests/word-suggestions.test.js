@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildTestQueue, filterWordSuggestions } from '../test.js';
+import { buildQuizChoices, buildTestQueue, filterWordSuggestions } from '../test.js';
 import { fetchWordSupportData, normalizeSupportTextValue } from '../dictionary.js';
 
 test('filterWordSuggestions returns case-insensitive matches and limits results', () => {
@@ -32,6 +32,20 @@ test('buildTestQueue keeps the word-group order intact', () => {
   const queue = buildTestQueue(words);
 
   assert.deepEqual(queue.map((entry) => entry.word), ['problem', 'issue', 'difficulty', 'trouble', 'solution', 'answer', 'create', 'make', 'destroy']);
+});
+
+test('buildQuizChoices includes the correct answer and up to three distractors', () => {
+  const words = [
+    { word: 'problem', meaning: 'vấn đề' },
+    { word: 'solution', meaning: 'giải pháp' },
+    { word: 'create', meaning: 'tạo ra' },
+    { word: 'destroy', meaning: 'phá hủy' },
+  ];
+
+  const choices = buildQuizChoices(words, words[0], 4);
+
+  assert.equal(choices.length, 4);
+  assert.equal(choices.filter((entry) => entry.word === 'problem').length, 1);
 });
 
 test('fetchWordSupportData uses lesson context to generate lesson-specific examples', async () => {

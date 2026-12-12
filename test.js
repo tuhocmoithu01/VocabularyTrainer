@@ -89,6 +89,39 @@ export function buildTestQueue(words) {
 }
 
 /**
+ * Create shuffled multiple-choice options for a vocabulary question.
+ * @param {Array<Object>} words
+ * @param {Object} currentEntry
+ * @param {number} limit
+ * @returns {Array<Object>}
+ */
+export function buildQuizChoices(words, currentEntry, limit = 4) {
+  const correctWord = currentEntry?.word ? String(currentEntry.word).trim() : '';
+  if (!correctWord) {
+    return [];
+  }
+
+  const seen = new Set([correctWord.toLowerCase()]);
+  const distractors = [];
+  const shuffledWords = shuffle(words);
+
+  for (const entry of shuffledWords) {
+    const word = entry?.word ? String(entry.word).trim() : '';
+    if (!word || seen.has(word.toLowerCase())) {
+      continue;
+    }
+    seen.add(word.toLowerCase());
+    distractors.push(entry);
+  }
+
+  const options = [
+    currentEntry,
+    ...distractors.slice(0, Math.max(0, limit - 1)),
+  ];
+  return shuffle(options);
+}
+
+/**
  * Compare user answer with the expected word.
  * Normalizes: trim + lowercase + whitespace normalization
  * @param {string} answer

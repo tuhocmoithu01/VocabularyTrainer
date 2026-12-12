@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vocabulary-trainer-static-v29';
+const CACHE_NAME = 'vocabulary-trainer-static-v35';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -129,6 +129,22 @@ self.addEventListener('fetch', (event) => {
   if (requestUrl.origin === self.location.origin && STATIC_ASSET_PATHS.has(requestUrl.pathname)) {
     event.respondWith(
       caches.open(CACHE_NAME).then(async (cache) => {
+        if (/\.(js|css)$/.test(requestUrl.pathname)) {
+          try {
+            const response = await fetch(request);
+            if (response.ok) {
+              await cache.put(request, response.clone());
+            }
+            return response;
+          } catch (error) {
+            const cachedResponse = await cache.match(request, { ignoreSearch: true });
+            if (cachedResponse) {
+              return cachedResponse;
+            }
+            throw error;
+          }
+        }
+
         if (requestUrl.pathname === '/' || requestUrl.pathname === '/index.html') {
           try {
             const response = await fetch(request);

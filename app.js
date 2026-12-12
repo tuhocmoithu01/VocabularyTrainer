@@ -41,7 +41,7 @@ import {
   normalizeLearnReadingMode,
   toggleWordVisibility,
 } from './learn.js';
-import { buildTestQueue, filterWordSuggestions } from './test.js';
+import { buildQuizChoices, buildTestQueue, filterWordSuggestions } from './test.js';
 import { playAudioFeedback } from './sound.js';
 import { loadSoundEnabled, saveSoundEnabled } from './storage.js?v=20261212-9';
 import { createAutoNextController } from './auto-next.js';
@@ -106,6 +106,7 @@ const inputFixedPhrases = document.getElementById('input-fixed-phrases');
 const inputExample = document.getElementById('input-example');
 const aiExpansionEditor = document.getElementById('ai-expansion-editor');
 const generateSupportDataButton = document.getElementById('generate-support-data');
+const quickAiGenerateButton = document.getElementById('quick-ai-generate');
 const addFeedback = document.getElementById('add-feedback');
 const addSubmitButton = document.getElementById('add-submit');
 const addCancelButton = document.getElementById('add-cancel');
@@ -114,6 +115,7 @@ const duplicateStatus = document.getElementById('duplicate-status');
 const duplicateCard = document.getElementById('duplicate-card');
 const sortBySelect = document.getElementById('sort-by');
 const filterTypeSelect = document.getElementById('filter-type');
+const wordSearchInput = document.getElementById('word-search');
 const wordList = document.getElementById('word-list');
 const learnTopicFilter = document.getElementById('learn-topic-filter');
 const learnSubtopicFilter = document.getElementById('learn-subtopic-filter');
@@ -139,6 +141,9 @@ const testSubtopicFilter = document.getElementById('test-subtopic-filter');
 const testStart = document.getElementById('test-start');
 const testFeedback = document.getElementById('test-feedback');
 const testSession = document.getElementById('test-session');
+const testSessionHeader = testSession.querySelector('.session-header');
+const testCard = testSession.querySelector('.test-card');
+const testSetupCard = document.querySelector('#page-test > .page-card');
 const testMeaning = document.getElementById('test-meaning');
 const testExample = document.getElementById('test-example');
 const testAnswer = document.getElementById('test-answer');
@@ -152,6 +157,8 @@ const testSummary = document.getElementById('test-summary');
 const summaryScore = document.getElementById('summary-score');
 const summaryBreakdown = document.getElementById('summary-breakdown');
 const testRestart = document.getElementById('test-restart');
+const testModeGame = document.getElementById('test-mode-game');
+const testModeTypingArcade = document.getElementById('test-mode-typing-arcade');
 const testModeSpeaking = document.getElementById('test-mode-speaking');
 const testModeDictation = document.getElementById('test-mode-dictation');
 const testModeHint = document.getElementById('test-mode-hint');
@@ -166,6 +173,39 @@ const speakingModeWrapper = document.getElementById('speaking-mode-wrapper');
 const speakingModeSelect = document.getElementById('speaking-mode-select');
 const dictationModeWrapper = document.getElementById('dictation-mode-wrapper');
 const dictationModeSelect = document.getElementById('dictation-mode-select');
+const testGameHud = document.getElementById('test-game-hud');
+const testAnswerWrapper = document.getElementById('test-answer-wrapper');
+const testGameHearts = document.getElementById('test-game-hearts');
+const testGameStreak = document.getElementById('test-game-streak');
+const testGameXp = document.getElementById('test-game-xp');
+const testGameTime = document.getElementById('test-game-time');
+const testGameChoices = document.getElementById('test-game-choices');
+const testPromptLabel = document.getElementById('test-prompt-label');
+const gameFormatPicker = document.getElementById('game-format-picker');
+const gameFormatChoice = document.getElementById('game-format-choice');
+const gameFormatTyping = document.getElementById('game-format-typing');
+const gameFormatArcade = document.getElementById('game-format-arcade');
+const typingArcadeSettings = document.getElementById('typing-arcade-settings');
+const typingArcadeStartCountSelect = document.getElementById('typing-arcade-start-count');
+const typingArcadeAutoIncreaseCheckbox = document.getElementById('typing-arcade-auto-increase');
+const typingArcade = document.getElementById('typing-arcade');
+const typingArcadePlayfield = document.getElementById('typing-arcade-playfield');
+const typingArcadeTargetLayer = document.getElementById('typing-arcade-target-layer');
+const typingArcadeInput = document.getElementById('typing-arcade-input');
+const typingArcadePauseButton = document.getElementById('typing-arcade-pause');
+const typingArcadePauseOverlay = document.getElementById('typing-arcade-pause-overlay');
+const typingArcadeMeaning = document.getElementById('typing-arcade-meaning');
+const typingArcadeFingerHint = document.getElementById('typing-arcade-finger-hint');
+const typingArcadeKeyboard = document.getElementById('typing-arcade-keyboard');
+const typingArcadeMessage = document.getElementById('typing-arcade-message');
+const typingArcadeLaser = document.getElementById('typing-arcade-laser');
+const typingArcadeScore = document.getElementById('typing-arcade-score');
+const typingArcadeLives = document.getElementById('typing-arcade-lives');
+const typingArcadeStreak = document.getElementById('typing-arcade-streak');
+const typingArcadeTime = document.getElementById('typing-arcade-time');
+const typingArcadeSpeed = document.getElementById('typing-arcade-speed');
+const typingArcadeLevel = document.getElementById('typing-arcade-level');
+const typingArcadeProgressFill = document.getElementById('typing-arcade-progress-fill');
 const soundToggle = document.getElementById('sound-toggle');
 const languageSelect = document.getElementById('language-select');
 const languageLabel = document.getElementById('language-label');
@@ -208,9 +248,36 @@ let testScore = 0;
 let testWrong = 0;
 let dictationWrongAttempts = 0;
 let selectedTestMode = '';
+let gameInputMode = 'choice';
+let typingArcadeFrame = null;
+let typingArcadeTransitionTimer = null;
+let typingArcadeRoundActive = false;
+let typingArcadePaused = false;
+let typingArcadePausedAt = 0;
+let typingArcadeSpeedMultiplier = 1;
+let typingArcadeAutoIncrease = true;
+let typingArcadeStartTargetCount = 2;
+let typingArcadeCurrentWaveTargetCount = 2;
+let typingArcadeWaveNumber = 0;
+let typingArcadeQueueIndex = 0;
+let typingArcadeResolvedWordCount = 0;
+let typingArcadeTargets = [];
+let typingArcadeCurrentTarget = null;
+const TYPING_ARCADE_BASE_ROUND_MS = 12000;
+const TYPING_ARCADE_MIN_ROUND_MS = 5000;
+const TYPING_ARCADE_SPEED_STEP = 0.1;
+const TYPING_ARCADE_MAX_SPEED = 2.5;
+const TYPING_ARCADE_MAX_TARGETS = 8;
 let selectedSpeakingMode = 'vocabulary';
 let selectedDictationMode = 'word';
 let dictationStage = 'word';
+let testGameHeartsLeft = 3;
+let testGameStreakCount = 0;
+let testGameXpCount = 0;
+let testGameMaxStreak = 0;
+let testGameSecondsLeft = 30;
+let testGameTimer = null;
+let testGameDeadline = 0;
 let currentPlaybackRate = 1;
 let testRecognition = null;
 let sessionActive = false;
@@ -357,6 +424,9 @@ function showPage(pageName) {
 
   pages.forEach((page) => page.classList.toggle('active', page.id === `page-${pageName}`));
   pageButtons.forEach((button) => button.classList.toggle('active', button.dataset.page === pageName));
+  document.querySelectorAll('.mobile-nav-button').forEach((button) => {
+    button.classList.toggle('active', button.dataset.page === pageName);
+  });
 
   if (pageName === 'add') {
     const currentTopic = inputTopic.value && inputTopic.value !== ADD_TOPIC_VALUE ? inputTopic.value : DEFAULT_TOPIC;
@@ -638,7 +708,18 @@ function renderWordList() {
   vocabulary = words;
   updateVocabularyStatistics(words);
   const selectedType = filterTypeSelect?.value || '';
-  const filteredWords = selectedType ? words.filter((entry) => entry.type === selectedType) : words;
+  const searchTerm = wordSearchInput?.value?.trim().toLowerCase() || '';
+  let filteredWords = selectedType ? words.filter((entry) => entry.type === selectedType) : words;
+  if (searchTerm) {
+    filteredWords = filteredWords.filter((entry) => {
+      const meaningValues = Object.values(entry.meanings || {})
+        .concat([entry.meaning, entry.word, entry.ipa])
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return meaningValues.includes(searchTerm);
+    });
+  }
   const sortBy = sortBySelect?.value || 'alphabet';
   const sortedWords = sortVocabularyWords(filteredWords, sortBy);
   const html = sortBy === 'topic' ? renderWordListByTopic(sortedWords) : renderWordListAlphabetically(sortedWords);
@@ -647,6 +728,7 @@ function renderWordList() {
 
 function updateVocabularyStatistics(words = loadVocabulary()) {
   const entries = Array.isArray(words) ? words : [];
+  const isInitialLoading = !vocabularySyncComplete && entries.length === 0;
   const wordCount = entries.filter((entry) => (entry.type || DEFAULT_TYPE) === 'Word').length;
   const phraseCount = entries.filter((entry) => entry.type === 'Phrase').length;
   const exampleSentences = new Set();
@@ -672,12 +754,12 @@ function updateVocabularyStatistics(words = loadVocabulary()) {
     });
   });
 
-  if (statWordCount) statWordCount.textContent = String(wordCount);
-  if (statPhraseCount) statPhraseCount.textContent = String(phraseCount);
-  if (statExampleCount) statExampleCount.textContent = String(exampleSentences.size);
-  if (statTopicCount) statTopicCount.textContent = String(topics.size);
+  if (statWordCount) statWordCount.textContent = isInitialLoading ? '—' : String(wordCount);
+  if (statPhraseCount) statPhraseCount.textContent = isInitialLoading ? '—' : String(phraseCount);
+  if (statExampleCount) statExampleCount.textContent = isInitialLoading ? '—' : String(exampleSentences.size);
+  if (statTopicCount) statTopicCount.textContent = isInitialLoading ? '—' : String(topics.size);
   if (statLearnedCount) {
-    statLearnedCount.textContent = String(entries.filter((entry) => entry.learned === true).length);
+    statLearnedCount.textContent = isInitialLoading ? '—' : String(entries.filter((entry) => entry.learned === true).length);
   }
 }
 
@@ -699,15 +781,20 @@ function setSyncStatus(state = 'synced', detail = '') {
     syncStatusWatchdog = window.setTimeout(() => {
       const cachedCount = loadVocabulary().length;
       syncStatus.classList.remove('is-syncing');
-      syncStatus.classList.remove('is-error');
       syncStatus.textContent = cachedCount
-        ? '⚡ Dữ liệu đã tải • đồng bộ nền'
-        : '✅ Sẵn sàng • dữ liệu được lưu offline';
+        ? `⚡ Đang tải dữ liệu Firestore • ${cachedCount} mục offline`
+        : '🔄 Đang kết nối Firestore • đang giữ dữ liệu offline';
       syncStatus.title = cachedCount
-        ? `${cachedCount} mục • đồng bộ vẫn tiếp tục ở nền`
-        : 'Đồng bộ chưa hoàn tất; dữ liệu mới sẽ được lưu offline';
-      vocabularySyncComplete = true;
+        ? `${cachedCount} mục trong cache • đang chờ dữ liệu mới nhất`
+        : 'Firestore chưa phản hồi; dữ liệu mới vẫn sẽ được lưu offline';
       syncStatusWatchdog = null;
+      window.setTimeout(() => {
+        if (!vocabularySyncComplete) {
+          syncStatus.classList.add('is-error');
+          syncStatus.textContent = '⚠️ Đồng bộ chậm';
+          syncStatus.title = 'Đang chờ Firestore. Bạn vẫn có thể xem dữ liệu offline.';
+        }
+      }, 5000);
     }, 3500);
   } else if (state === 'error') {
     syncStatus.textContent = '⚠️ Chưa thể đồng bộ';
@@ -1515,6 +1602,7 @@ function setLearnSessionVisibility(visible) {
 
 function setTestSessionVisibility(visible) {
   testSession.classList.toggle('hidden', !visible);
+  testSetupCard.classList.toggle('hidden', visible && selectedTestMode === 'game' && gameInputMode === 'arcade');
   if (!visible) {
     testSummary.classList.add('hidden');
   }
@@ -1699,6 +1787,42 @@ function cancelSpeakingAutoNext() {
   }
 }
 
+function cancelTestGameTimer() {
+  if (testGameTimer !== null) {
+    window.clearInterval(testGameTimer);
+    testGameTimer = null;
+  }
+  testGameDeadline = 0;
+}
+
+function startTestGameTimer() {
+  cancelTestGameTimer();
+  testGameSecondsLeft = 30;
+  testGameDeadline = Date.now() + (testGameSecondsLeft * 1000);
+  if (testGameTime) {
+    testGameTime.textContent = `${testGameSecondsLeft}s`;
+    testGameTime.classList.remove('timer-warning');
+  }
+
+  testGameTimer = window.setInterval(() => {
+    if (selectedTestMode !== 'game' || !sessionActive || isTestTransitioning) {
+      cancelTestGameTimer();
+      return;
+    }
+
+    testGameSecondsLeft = Math.max(0, Math.ceil((testGameDeadline - Date.now()) / 1000));
+    if (testGameTime) {
+      testGameTime.textContent = `${testGameSecondsLeft}s`;
+      testGameTime.classList.toggle('timer-warning', testGameSecondsLeft <= 10);
+    }
+
+    if (testGameSecondsLeft <= 0) {
+      cancelTestGameTimer();
+      handleTestGameTimeout();
+    }
+  }, 250);
+}
+
 function startSpeakingAutoNext() {
   cancelSpeakingAutoNext();
 
@@ -1750,14 +1874,31 @@ function startAutoNext() {
 function setSelectedTestMode(mode) {
   cancelAutoNext();
   cancelSpeakingAutoNext();
+  cancelTestGameTimer();
+  cancelTypingArcade();
   isTestTransitioning = false;
+  if (mode === 'typing-arcade') {
+    mode = 'game';
+    gameInputMode = 'arcade';
+  }
   selectedTestMode = mode;
   selectedSpeakingMode = normalizeSpeakingMode(speakingModeSelect?.value || selectedSpeakingMode);
   selectedDictationMode = normalizeDictationMode(dictationModeSelect?.value || selectedDictationMode);
+  testModeGame?.classList.toggle('active-mode', mode === 'game' && gameInputMode !== 'arcade');
+  testModeTypingArcade?.classList.toggle('active-mode', mode === 'game' && gameInputMode === 'arcade');
   testModeSpeaking.classList.toggle('active-mode', mode === 'speaking');
   testModeDictation.classList.toggle('active-mode', mode === 'dictation');
   speakingModeWrapper?.classList.toggle('hidden', mode !== 'speaking');
   dictationModeWrapper?.classList.toggle('hidden', mode !== 'dictation');
+  gameFormatPicker?.classList.toggle('hidden', mode !== 'game');
+  typingArcadeSettings?.classList.toggle('hidden', mode !== 'game' || gameInputMode !== 'arcade');
+
+  if (mode === 'game') {
+    testRecord.disabled = false;
+    updateGameFormatSelection();
+    updateSpeechButtonState();
+    return;
+  }
 
   if (mode === 'speaking' && !isSpeechRecognitionSupported()) {
     testRecord.disabled = true;
@@ -1769,6 +1910,437 @@ function setSelectedTestMode(mode) {
   testRecord.disabled = false;
   testModeHint.textContent = mode === 'speaking' ? 'Chế độ Speaking Test đã được chọn.' : 'Chế độ Dictation Test đã được chọn.';
   updateSpeechButtonState();
+}
+
+function updateGameFormatSelection() {
+  gameFormatChoice?.classList.toggle('active-mode', gameInputMode === 'choice');
+  gameFormatTyping?.classList.toggle('active-mode', gameInputMode === 'typing');
+  gameFormatArcade?.classList.toggle('active-mode', gameInputMode === 'arcade');
+  gameFormatChoice?.setAttribute('aria-pressed', String(gameInputMode === 'choice'));
+  gameFormatTyping?.setAttribute('aria-pressed', String(gameInputMode === 'typing'));
+  gameFormatArcade?.setAttribute('aria-pressed', String(gameInputMode === 'arcade'));
+  typingArcadeSettings?.classList.toggle('hidden', selectedTestMode !== 'game' || gameInputMode !== 'arcade');
+  if (selectedTestMode === 'game') {
+    const hints = {
+      choice: 'Chế độ Chọn đáp án: chọn nghĩa đúng để ghi điểm.',
+      typing: 'Chế độ Gõ từ: đọc nghĩa gợi ý rồi nhập từ vựng trước khi hết giờ.',
+      arcade: 'Chế độ Bắn từ: dùng 10 ngón gõ từ đang rơi trước khi chạm vạch.',
+    };
+    testModeHint.textContent = hints[gameInputMode];
+  }
+}
+
+function cancelTypingArcade() {
+  if (typingArcadeFrame !== null) {
+    window.cancelAnimationFrame(typingArcadeFrame);
+    typingArcadeFrame = null;
+  }
+  if (typingArcadeTransitionTimer !== null) {
+    window.clearTimeout(typingArcadeTransitionTimer);
+    typingArcadeTransitionTimer = null;
+  }
+  typingArcadeRoundActive = false;
+  typingArcadePausedAt = 0;
+  typingArcadeTargets = [];
+  typingArcadeCurrentTarget = null;
+  typingArcadeTargetLayer.replaceChildren();
+  setTypingArcadePaused(false);
+  typingArcadePauseButton.disabled = false;
+}
+
+function setTypingArcadePaused(paused) {
+  typingArcadePaused = paused;
+  typingArcadePauseOverlay.classList.toggle('hidden', !paused);
+  typingArcadePauseButton.textContent = paused ? '▶ Tiếp tục' : '⏸ Tạm ngừng';
+  typingArcadePauseButton.setAttribute('aria-pressed', String(paused));
+}
+
+function toggleTypingArcadePause() {
+  if (!typingArcadeRoundActive) {
+    return;
+  }
+
+  if (typingArcadePaused) {
+    const pausedDuration = Date.now() - typingArcadePausedAt;
+    typingArcadeTargets.forEach((target) => {
+      if (target.status === 'active') {
+        target.startedAt += pausedDuration;
+      }
+    });
+    typingArcadePausedAt = 0;
+    setTypingArcadePaused(false);
+    typingArcadeInput.disabled = false;
+    typingArcadeInput.focus();
+    typingArcadeFrame = window.requestAnimationFrame(animateTypingArcadeRound);
+    return;
+  }
+
+  typingArcadePausedAt = Date.now();
+  setTypingArcadePaused(true);
+  typingArcadeInput.disabled = true;
+  if (typingArcadeFrame !== null) {
+    window.cancelAnimationFrame(typingArcadeFrame);
+    typingArcadeFrame = null;
+  }
+}
+
+function animateTypingArcadeRound() {
+  typingArcadeFrame = null;
+  if (!typingArcadeRoundActive || typingArcadePaused) {
+    return;
+  }
+
+  const now = Date.now();
+  for (const targetState of [...typingArcadeTargets]) {
+    if (targetState.status !== 'active') {
+      continue;
+    }
+
+    const elapsed = now - targetState.startedAt;
+    const progress = Math.min(1, elapsed / targetState.durationMs);
+    const maxTop = Math.max(0, typingArcadeTargetLayer.clientHeight - targetState.element.offsetHeight);
+    targetState.element.style.top = `${maxTop * progress}px`;
+    if (targetState === typingArcadeCurrentTarget) {
+      typingArcadeTime.textContent = `${Math.ceil(Math.max(0, targetState.durationMs - elapsed) / 1000)}s`;
+    }
+    if (progress >= 1) {
+      handleTypingArcadeMiss(targetState);
+      if (!typingArcadeRoundActive) {
+        break;
+      }
+    }
+  }
+
+  if (typingArcadeRoundActive) {
+    typingArcadeFrame = window.requestAnimationFrame(animateTypingArcadeRound);
+  }
+}
+
+const typingFingerByKey = {
+  q: 'left-pinky', a: 'left-pinky', z: 'left-pinky',
+  w: 'left-ring', s: 'left-ring', x: 'left-ring',
+  e: 'left-middle', d: 'left-middle', c: 'left-middle',
+  r: 'left-index', f: 'left-index', v: 'left-index',
+  t: 'left-index', g: 'left-index', b: 'left-index',
+  y: 'right-index', h: 'right-index', n: 'right-index',
+  u: 'right-index', j: 'right-index', m: 'right-index',
+  i: 'right-middle', k: 'right-middle',
+  o: 'right-ring', l: 'right-ring',
+  p: 'right-pinky',
+};
+
+const typingFingerNames = {
+  'left-pinky': 'ngón út trái',
+  'left-ring': 'ngón áp út trái',
+  'left-middle': 'ngón giữa trái',
+  'left-index': 'ngón trỏ trái',
+  'right-index': 'ngón trỏ phải',
+  'right-middle': 'ngón giữa phải',
+  'right-ring': 'ngón áp út phải',
+  'right-pinky': 'ngón út phải',
+  thumb: 'ngón cái',
+};
+
+function renderTypingKeyboard(nextCharacter = '') {
+  const rows = ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'];
+  const fragment = document.createDocumentFragment();
+  const activeKey = nextCharacter.toLowerCase();
+
+  rows.forEach((row) => {
+    const rowElement = document.createElement('div');
+    rowElement.className = 'typing-key-row';
+    [...row].forEach((character) => {
+      const key = document.createElement('span');
+      key.className = `typing-key finger-${typingFingerByKey[character]}`;
+      key.textContent = character;
+      key.classList.toggle('active', character === activeKey);
+      rowElement.appendChild(key);
+    });
+    fragment.appendChild(rowElement);
+  });
+
+  const spaceRow = document.createElement('div');
+  spaceRow.className = 'typing-key-row';
+  const spaceKey = document.createElement('span');
+  spaceKey.className = 'typing-key typing-key-space finger-thumb';
+  spaceKey.textContent = 'space';
+  spaceKey.classList.toggle('active', activeKey === ' ');
+  spaceRow.appendChild(spaceKey);
+  fragment.appendChild(spaceRow);
+  typingArcadeKeyboard.replaceChildren(fragment);
+
+  if (!nextCharacter) {
+    typingArcadeFingerHint.textContent = 'Đặt tay lên hàng phím cơ sở: ASDF – JKL;';
+    return;
+  }
+
+  const finger = typingFingerByKey[activeKey] || (activeKey === ' ' ? 'thumb' : null);
+  typingArcadeFingerHint.textContent = finger
+    ? `Phím tiếp theo: ${nextCharacter.toUpperCase()} • dùng ${typingFingerNames[finger]}`
+    : `Phím tiếp theo: ${nextCharacter.toUpperCase()}`;
+}
+
+function updateTypingArcadeProgress() {
+  const targetWord = typingArcadeCurrentTarget?.entry.word || '';
+  const typedWord = typingArcadeInput.value;
+  const letters = [...(typingArcadeCurrentTarget?.element.querySelectorAll('.typing-arcade-target-letter') || [])];
+  letters.forEach((letter, index) => {
+    letter.classList.toggle('done', index < typedWord.length && targetWord[index]?.toLowerCase() === typedWord[index]?.toLowerCase());
+    letter.classList.toggle('next', index === typedWord.length);
+    letter.classList.toggle('error', index < typedWord.length && targetWord[index]?.toLowerCase() !== typedWord[index]?.toLowerCase());
+  });
+  renderTypingKeyboard(targetWord[typedWord.length] || '');
+}
+
+function updateTypingArcadeHud() {
+  typingArcadeScore.textContent = String(testGameXpCount);
+  typingArcadeLives.textContent = '❤️'.repeat(testGameHeartsLeft) || '—';
+  typingArcadeStreak.textContent = String(testGameStreakCount);
+  typingArcadeSpeed.textContent = `x${typingArcadeSpeedMultiplier.toFixed(1)}`;
+  const activeCount = typingArcadeTargets.filter((target) => target.status === 'active').length;
+  typingArcadeLevel.textContent = `Đợt ${typingArcadeWaveNumber} • ${activeCount} từ rơi`;
+  const progress = testQueue.length ? (typingArcadeResolvedWordCount / testQueue.length) * 100 : 0;
+  typingArcadeProgressFill.style.width = `${progress}%`;
+}
+
+function createTypingArcadeTarget(entry, index, count) {
+  const target = document.createElement('div');
+  target.className = 'typing-arcade-target';
+  target.setAttribute('role', 'button');
+  target.setAttribute('tabindex', '0');
+  target.setAttribute('aria-label', `Chọn mục tiêu ${entry.word}`);
+  const word = document.createElement('strong');
+  word.className = 'typing-arcade-target-word';
+  [...entry.word].forEach((character) => {
+    const letter = document.createElement('span');
+    letter.className = 'typing-arcade-target-letter';
+    letter.textContent = character;
+    word.appendChild(letter);
+  });
+  target.appendChild(word);
+  const left = count === 1 ? 50 : 10 + (index / (count - 1)) * 80;
+  target.style.left = `${left}%`;
+  return target;
+}
+
+function selectTypingArcadeTarget(targetState) {
+  if (!targetState || targetState.status !== 'active') {
+    return;
+  }
+
+  typingArcadeCurrentTarget?.element.classList.remove('selected');
+  typingArcadeCurrentTarget = targetState;
+  targetState.element.classList.add('selected');
+  typingArcadeMeaning.textContent = getMeaningDisplayValue(targetState.entry, getCurrentMeaningLanguage()) || 'Chưa có nghĩa cho từ này';
+  typingArcadeInput.value = '';
+  typingArcadeMessage.textContent = `Đang nhắm: ${targetState.entry.word} — gõ để bắn!`;
+  typingArcadeMessage.classList.remove('typing-error');
+  const remainingMs = targetState.durationMs - (Date.now() - targetState.startedAt);
+  typingArcadeTime.textContent = `${Math.ceil(Math.max(0, remainingMs) / 1000)}s`;
+  updateTypingArcadeProgress();
+  if (!typingArcadePaused) {
+    typingArcadeInput.focus({ preventScroll: true });
+  }
+}
+
+function startTypingArcadeWave() {
+  typingArcadeTransitionTimer = null;
+  if (!typingArcade || testGameHeartsLeft <= 0) {
+    finishTypingArcadeGame();
+    return;
+  }
+
+  const entries = testQueue.slice(typingArcadeQueueIndex, typingArcadeQueueIndex + typingArcadeCurrentWaveTargetCount);
+  if (!entries.length) {
+    finishTypingArcadeGame();
+    return;
+  }
+
+  typingArcadeWaveNumber += 1;
+  typingArcadeQueueIndex += entries.length;
+  typingArcadeRoundActive = true;
+  typingArcadePauseButton.disabled = false;
+  setTypingArcadePaused(false);
+  const now = Date.now();
+  const durationMs = Math.max(
+    TYPING_ARCADE_MIN_ROUND_MS,
+    TYPING_ARCADE_BASE_ROUND_MS / typingArcadeSpeedMultiplier,
+  );
+  typingArcadeTargetLayer.replaceChildren();
+  typingArcadeTargets = entries.map((entry, index) => {
+    const element = createTypingArcadeTarget(entry, index, entries.length);
+    const initialProgress = entries.length > 1 ? (index / entries.length) * 0.22 : 0;
+    const targetState = {
+      entry,
+      element,
+      durationMs,
+      startedAt: now - initialProgress * durationMs,
+      status: 'active',
+    };
+    element.addEventListener('click', () => selectTypingArcadeTarget(targetState));
+    element.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        selectTypingArcadeTarget(targetState);
+      }
+    });
+    typingArcadeTargetLayer.appendChild(element);
+    return targetState;
+  });
+  typingArcadeInput.value = '';
+  typingArcadeInput.disabled = false;
+  typingArcadeLaser.classList.remove('fired');
+  selectTypingArcadeTarget(typingArcadeTargets[0]);
+  updateTypingArcadeHud();
+  typingArcadeFrame = window.requestAnimationFrame(animateTypingArcadeRound);
+}
+
+function handleTypingArcadeInput() {
+  if (!typingArcadeRoundActive || typingArcadePaused || !typingArcadeCurrentTarget) {
+    return;
+  }
+  updateTypingArcadeProgress();
+  const typedWord = normalizeText(typingArcadeInput.value);
+  const targetWord = normalizeText(typingArcadeCurrentTarget.entry.word);
+  if (typedWord === targetWord) {
+    handleTypingArcadeHit(typingArcadeCurrentTarget);
+  } else {
+    const isPrefix = targetWord.startsWith(typedWord);
+    typingArcadeMessage.textContent = isPrefix ? 'Đúng hướng rồi, tiếp tục gõ!' : 'Sai một vài phím — dùng Backspace để sửa.';
+    typingArcadeMessage.classList.toggle('typing-error', !isPrefix);
+  }
+}
+
+function finishTypingArcadeGame() {
+  typingArcadeRoundActive = false;
+  typingArcadeCurrentTarget = null;
+  if (typingArcadeFrame !== null) {
+    window.cancelAnimationFrame(typingArcadeFrame);
+    typingArcadeFrame = null;
+  }
+  typingArcadeInput.disabled = true;
+  typingArcadePauseButton.disabled = true;
+  updateTypingArcadeHud();
+  typingArcadeMessage.textContent = testGameHeartsLeft <= 0
+    ? '💥 Hết mạng! Trò chơi kết thúc.'
+    : '🏆 Hoàn thành tất cả từ vựng!';
+  typingArcadeTransitionTimer = window.setTimeout(showTestSummary, 650);
+}
+
+function finishTypingArcadeWave() {
+  if (typingArcadeTargets.some((target) => target.status === 'active')) {
+    return;
+  }
+
+  typingArcadeRoundActive = false;
+  if (typingArcadeFrame !== null) {
+    window.cancelAnimationFrame(typingArcadeFrame);
+    typingArcadeFrame = null;
+  }
+  typingArcadeCurrentTarget = null;
+  typingArcadeInput.disabled = true;
+  typingArcadePauseButton.disabled = true;
+  updateTypingArcadeHud();
+  if (testGameHeartsLeft <= 0 || typingArcadeQueueIndex >= testQueue.length) {
+    finishTypingArcadeGame();
+    return;
+  }
+
+  typingArcadeMessage.textContent = `🚀 Đợt ${typingArcadeWaveNumber} hoàn thành! Chuẩn bị đợt tiếp theo...`;
+  if (typingArcadeAutoIncrease) {
+    typingArcadeCurrentWaveTargetCount = Math.min(
+      TYPING_ARCADE_MAX_TARGETS,
+      typingArcadeCurrentWaveTargetCount + 1,
+    );
+  }
+  typingArcadeTransitionTimer = window.setTimeout(startTypingArcadeWave, 650);
+}
+
+function increaseTypingArcadeSpeed() {
+  const nextSpeed = Math.min(
+    TYPING_ARCADE_MAX_SPEED,
+    Number((typingArcadeSpeedMultiplier + TYPING_ARCADE_SPEED_STEP).toFixed(1)),
+  );
+  if (nextSpeed === typingArcadeSpeedMultiplier) {
+    return;
+  }
+
+  const now = Date.now();
+  typingArcadeTargets.forEach((target) => {
+    if (target.status !== 'active') {
+      return;
+    }
+    const progress = Math.min(1, (now - target.startedAt) / target.durationMs);
+    target.durationMs = Math.max(TYPING_ARCADE_MIN_ROUND_MS, TYPING_ARCADE_BASE_ROUND_MS / nextSpeed);
+    target.startedAt = now - progress * target.durationMs;
+  });
+  typingArcadeSpeedMultiplier = nextSpeed;
+}
+
+function handleTypingArcadeHit(targetState) {
+  if (!typingArcadeRoundActive || !targetState || targetState.status !== 'active') {
+    return;
+  }
+
+  targetState.status = 'hit';
+  targetState.element.classList.add('hit');
+  typingArcadeResolvedWordCount += 1;
+  testScore += 1;
+  testGameStreakCount += 1;
+  testGameMaxStreak = Math.max(testGameMaxStreak, testGameStreakCount);
+  const earnedXp = 10 + Math.min(testGameStreakCount - 1, 5) * 2;
+  testGameXpCount += earnedXp;
+  increaseTypingArcadeSpeed();
+  updateTypingArcadeHud();
+  typingArcadeMessage.textContent = `🎯 Bắn trúng ${targetState.entry.word}! +${earnedXp} XP • Tốc độ x${typingArcadeSpeedMultiplier.toFixed(1)}`;
+  typingArcadeMessage.classList.remove('typing-error');
+  const targetX = targetState.element.style.left || '50%';
+  typingArcadeLaser.style.setProperty('--arcade-x', targetX);
+  const ship = document.querySelector('.typing-arcade-ship');
+  if (ship) ship.style.left = targetX;
+  typingArcadeLaser.classList.remove('fired');
+  void typingArcadeLaser.offsetWidth;
+  typingArcadeLaser.classList.add('fired');
+  playCorrectSound();
+
+  const nextTarget = typingArcadeTargets.find((target) => target.status === 'active');
+  if (nextTarget) {
+    selectTypingArcadeTarget(nextTarget);
+  } else {
+    finishTypingArcadeWave();
+  }
+}
+
+function handleTypingArcadeMiss(targetState) {
+  if (!typingArcadeRoundActive || !targetState || targetState.status !== 'active') {
+    return;
+  }
+  targetState.status = 'missed';
+  targetState.element.classList.add('missed');
+  typingArcadeResolvedWordCount += 1;
+  testWrong += 1;
+  testGameHeartsLeft = Math.max(0, testGameHeartsLeft - 1);
+  testGameStreakCount = 0;
+  typingArcadeMessage.textContent = `💥 ${targetState.entry.word} đã chạm vạch!`;
+  typingArcadeMessage.classList.add('typing-error');
+  updateTypingArcadeHud();
+  playWrongSound();
+
+  if (testGameHeartsLeft <= 0) {
+    finishTypingArcadeGame();
+    return;
+  }
+  if (targetState === typingArcadeCurrentTarget) {
+    const nextTarget = typingArcadeTargets.find((target) => target.status === 'active');
+    if (nextTarget) {
+      selectTypingArcadeTarget(nextTarget);
+    } else {
+      typingArcadeInput.value = '';
+      finishTypingArcadeWave();
+    }
+  } else if (!typingArcadeTargets.some((target) => target.status === 'active')) {
+    finishTypingArcadeWave();
+  }
 }
 
 function stopVoiceRecognition() {
@@ -1927,28 +2499,198 @@ function updateTestProgress() {
   const groupSize = currentEntry?.groupSize || 1;
   const groupPosition = currentEntry?.groupPosition || 1;
 
-  testCounter.textContent = `Word Group ${groupIndex + 1} / ${totalGroups}`;
-  testProgressDetail.textContent = `Current ${groupPosition} / ${groupSize}`;
+  testCounter.textContent = `${currentTestIndex + 1} / ${totalQuestions}`;
+  testProgressDetail.textContent = totalGroups > 1
+    ? `Nhóm ${groupIndex + 1}/${totalGroups} • câu ${groupPosition}/${groupSize}`
+    : 'Sẵn sàng • tiến độ đang được lưu';
   const progressPercent = Math.round(((currentTestIndex + 1) / totalQuestions) * 100);
   testProgress.style.width = `${progressPercent}%`;
+}
+
+function renderTestGameChoices(currentEntry) {
+  if (!testGameChoices) {
+    return;
+  }
+
+  const choices = buildQuizChoices(vocabulary, currentEntry, 4);
+  testGameChoices.innerHTML = '';
+
+  choices.forEach((choice) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'test-choice-button';
+    button.dataset.word = choice.word || '';
+    button.textContent = getMeaningDisplayValue(choice, getCurrentMeaningLanguage()) || choice.word || 'Không xác định';
+    testGameChoices.appendChild(button);
+  });
+}
+
+function handleTestGameChoice(button) {
+  if (!button || selectedTestMode !== 'game' || gameInputMode !== 'choice' || isTestTransitioning) {
+    return;
+  }
+  cancelTestGameTimer();
+
+  const entry = testQueue[currentTestIndex];
+  if (!entry) {
+    return;
+  }
+
+  const correct = normalizeText(button.dataset.word) === normalizeText(entry.word);
+  const buttons = [...testGameChoices.querySelectorAll('.test-choice-button')];
+  buttons.forEach((choiceButton) => {
+    choiceButton.disabled = true;
+    if (normalizeText(choiceButton.dataset.word) === normalizeText(entry.word)) {
+      choiceButton.classList.add('correct-choice');
+    }
+  });
+
+  if (correct) {
+    testScore += 1;
+    testGameStreakCount += 1;
+    testGameMaxStreak = Math.max(testGameMaxStreak, testGameStreakCount);
+    testGameXpCount += 10 + Math.min(testGameStreakCount - 1, 5) * 2;
+    testMessage.textContent = `✅ Chính xác! Chuỗi ${testGameStreakCount} • +${10 + Math.min(testGameStreakCount - 1, 5) * 2} XP`;
+    button.classList.add('correct-choice');
+    playCorrectSound();
+  } else {
+    testWrong += 1;
+    testGameHeartsLeft = Math.max(0, testGameHeartsLeft - 1);
+    testGameStreakCount = 0;
+    testMessage.textContent = `❌ Chưa đúng. Đáp án: ${entry.word}`;
+    button.classList.add('wrong-choice');
+    playWrongSound();
+  }
+
+  testGameHearts.textContent = '❤️'.repeat(testGameHeartsLeft);
+  testGameStreak.textContent = String(testGameStreakCount);
+  testGameXp.textContent = String(testGameXpCount);
+
+  if (testGameHeartsLeft === 0) {
+    testTimeout(showTestSummary, 900);
+  } else {
+    testTimeout(proceedToNextTestQuestion, 900);
+  }
+}
+
+function processTestGameTypingSubmission() {
+  const entry = testQueue[currentTestIndex];
+  if (!entry || !sessionActive || isTestTransitioning || testAnswer.disabled) {
+    return;
+  }
+
+  const answer = normalizeText(testAnswer.value);
+  if (!answer) {
+    testMessage.textContent = 'Nhập đáp án trước khi kiểm tra.';
+    testAnswer.focus();
+    return;
+  }
+
+  if (answer === normalizeText(entry.word)) {
+    cancelTestGameTimer();
+    testScore += 1;
+    testGameStreakCount += 1;
+    testGameMaxStreak = Math.max(testGameMaxStreak, testGameStreakCount);
+    const earnedXp = 10 + Math.min(testGameStreakCount - 1, 5) * 2;
+    testGameXpCount += earnedXp;
+    testGameHearts.textContent = '❤️'.repeat(testGameHeartsLeft);
+    testGameStreak.textContent = String(testGameStreakCount);
+    testGameXp.textContent = String(testGameXpCount);
+    testMessage.textContent = `✅ Chính xác! Chuỗi ${testGameStreakCount} • +${earnedXp} XP`;
+    testAnswer.disabled = true;
+    testSubmit.disabled = true;
+    playCorrectSound();
+    testTimeout(proceedToNextTestQuestion, 900);
+    return;
+  }
+
+  testWrong += 1;
+  testGameHeartsLeft = Math.max(0, testGameHeartsLeft - 1);
+  testGameStreakCount = 0;
+  testGameHearts.textContent = '❤️'.repeat(testGameHeartsLeft);
+  testGameStreak.textContent = String(testGameStreakCount);
+  testMessage.textContent = testGameHeartsLeft > 0
+    ? '❌ Chưa đúng, thử lại nhé!'
+    : `❌ Hết mạng. Đáp án đúng: ${entry.word}`;
+  testAnswer.value = '';
+  playWrongSound();
+
+  if (testGameHeartsLeft === 0) {
+    cancelTestGameTimer();
+    testAnswer.disabled = true;
+    testSubmit.disabled = true;
+    testTimeout(showTestSummary, 1200);
+  } else {
+    testAnswer.focus();
+  }
+}
+
+function handleTestGameTimeout() {
+  if (selectedTestMode !== 'game' || isTestTransitioning) {
+    return;
+  }
+
+  const entry = testQueue[currentTestIndex];
+  if (!entry) {
+    return;
+  }
+
+  testWrong += 1;
+  testGameHeartsLeft = Math.max(0, testGameHeartsLeft - 1);
+  testGameStreakCount = 0;
+
+  if (gameInputMode === 'typing') {
+    testAnswer.disabled = true;
+    testSubmit.disabled = true;
+    testMessage.textContent = `⏱️ Hết giờ. Đáp án: ${entry.word}`;
+  } else {
+    const buttons = [...testGameChoices.querySelectorAll('.test-choice-button')];
+    buttons.forEach((choiceButton) => {
+      choiceButton.disabled = true;
+      if (normalizeText(choiceButton.dataset.word) === normalizeText(entry.word)) {
+        choiceButton.classList.add('correct-choice');
+      }
+    });
+    testMessage.textContent = `⏱️ Hết giờ. Đáp án: ${entry.word}`;
+  }
+
+  testGameHearts.textContent = '❤️'.repeat(testGameHeartsLeft);
+  testGameStreak.textContent = String(testGameStreakCount);
+  playWrongSound();
+
+  if (testGameHeartsLeft === 0) {
+    testTimeout(showTestSummary, 900);
+  } else {
+    testTimeout(proceedToNextTestQuestion, 900);
+  }
 }
 
 function showTestSummary() {
   cancelAutoNext();
   cancelSpeakingAutoNext();
+  cancelTestGameTimer();
+  cancelTypingArcade();
   cleanupSpeechSession({ preservePending: false });
   isTestTransitioning = false;
   const totalChecks = testScore + testWrong;
   const accuracy = totalChecks ? Math.round((testScore / totalChecks) * 100) : 0;
   const summaryStats = speakingTestFlow.getSummaryStats();
   testSummary.classList.remove('hidden');
-  summaryScore.textContent = `Correct: ${testScore} | Wrong: ${testWrong}`;
-  summaryBreakdown.textContent = `Accuracy: ${accuracy}% | Skipped: ${summaryStats.skipped}`;
+  summaryScore.textContent = selectedTestMode === 'game'
+    ? `⭐ XP: ${testGameXpCount} | 🔥 Chuỗi cao nhất: ${testGameMaxStreak}`
+    : `Correct: ${testScore} | Wrong: ${testWrong}`;
+  summaryBreakdown.textContent = selectedTestMode === 'game'
+    ? `Đúng: ${testScore} | Sai: ${testWrong} | Độ chính xác: ${accuracy}%`
+    : `Accuracy: ${accuracy}% | Skipped: ${summaryStats.skipped}`;
   testSubmit.classList.add('hidden');
   testNext.classList.add('hidden');
+  testAnswerWrapper.classList.add('hidden');
   testAnswer.classList.add('hidden');
   testRecord.classList.add('hidden');
   testListen.classList.add('hidden');
+  testGameHud?.classList.add('hidden');
+  testGameChoices?.classList.add('hidden');
+  typingArcade?.classList.add('hidden');
   testMessage.textContent = 'Hoàn tất bài test.';
   sessionActive = false;
 }
@@ -1956,16 +2698,79 @@ function showTestSummary() {
 function updateTestDisplay() {
   cancelAutoNext();
   cancelSpeakingAutoNext();
+  cancelTestGameTimer();
+  cancelTypingArcade();
   cleanupSpeechSession({ preservePending: false });
   isTestTransitioning = false;
   const currentEntry = testQueue[currentTestIndex];
   if (!currentEntry) {
     return;
   }
-  if (selectedTestMode === 'speaking') {
+  const isTypingArcade = selectedTestMode === 'game' && gameInputMode === 'arcade';
+  testSessionHeader.classList.toggle('hidden', isTypingArcade);
+  testCard.classList.toggle('hidden', isTypingArcade);
+  typingArcade.classList.toggle('hidden', !isTypingArcade);
+
+  if (isTypingArcade) {
+    testGameHud?.classList.add('hidden');
+    testGameChoices?.classList.add('hidden');
+    testAnswerWrapper.classList.add('hidden');
+    startTypingArcadeWave();
+    updateTestProgress();
+    return;
+  }
+
+  if (selectedTestMode === 'game') {
+    testSessionHeader.classList.remove('hidden');
+    testCard.classList.remove('hidden');
+    testModeLabel.textContent = 'Mode: Vocabulary Game';
+    testStageLabel.textContent = gameInputMode === 'typing' ? '⌨️ Game • Gõ từ' : '🧩 Game • Chọn nghĩa';
+    testMeaning.textContent = gameInputMode === 'typing'
+      ? 'Gõ từ tiếng Anh tương ứng với nghĩa này'
+      : 'Chọn nghĩa đúng cho từ bên dưới';
+    testPromptLabel.textContent = gameInputMode === 'typing' ? 'Nghĩa gợi ý' : 'Từ cần nhớ';
+    testExample.textContent = gameInputMode === 'typing'
+      ? getMeaningDisplayValue(currentEntry, getCurrentMeaningLanguage()) || 'Chưa có nghĩa cho từ này'
+      : currentEntry.word;
+    testAnswerWrapper.classList.toggle('hidden', gameInputMode !== 'typing');
+    testAnswer.classList.toggle('hidden', gameInputMode !== 'typing');
+    testAnswer.disabled = false;
+    testAnswer.removeAttribute('aria-disabled');
+    testInputLabel.textContent = 'Gõ từ tiếng Anh';
+    testAnswer.placeholder = 'Nhập đáp án...';
+    testAnswer.value = '';
+    testRecord.classList.add('hidden');
+    testListen.classList.add('hidden');
+    testSubmit.classList.toggle('hidden', gameInputMode !== 'typing');
+    testSubmit.textContent = 'Kiểm tra';
+    testSubmit.disabled = false;
+    testNext.classList.add('hidden');
+    testRetry?.classList.add('hidden');
+    testSkip?.classList.add('hidden');
+    testGameHud?.classList.remove('hidden');
+    testGameChoices?.classList.toggle('hidden', gameInputMode !== 'choice');
+    testGameHearts.textContent = '❤️'.repeat(testGameHeartsLeft);
+    testGameStreak.textContent = String(testGameStreakCount);
+    testGameXp.textContent = String(testGameXpCount);
+    testMessage.textContent = testGameHeartsLeft > 0
+      ? (gameInputMode === 'typing' ? 'Nhập từ rồi nhấn Enter hoặc Kiểm tra.' : 'Chọn một đáp án!')
+      : 'Bạn đã hết mạng.';
+    if (gameInputMode === 'choice') {
+      renderTestGameChoices(currentEntry);
+    } else {
+      testGameChoices.innerHTML = '';
+      testTimeout(() => testAnswer.focus(), 120);
+    }
+    startTestGameTimer();
+  } else if (selectedTestMode === 'speaking') {
+    testGameHud?.classList.add('hidden');
+    testGameChoices?.classList.add('hidden');
+    testAnswerWrapper.classList.add('hidden');
     selectedSpeakingMode = normalizeSpeakingMode(speakingModeSelect?.value || selectedSpeakingMode);
+    const promptText = getSpeakingPromptText(selectedSpeakingMode, currentEntry);
     testModeLabel.textContent = 'Mode: Speaking Test';
     testStageLabel.textContent = 'Pronunciation';
+    testPromptLabel.textContent = 'Prompt';
     testMeaning.textContent = getSpeakingInstruction(selectedSpeakingMode);
     testExample.textContent = `${getSpeakingPromptLabel(selectedSpeakingMode)}: ${getSpeakingPromptText(selectedSpeakingMode, currentEntry)}`;
     testInputLabel.textContent = 'Phản hồi';
@@ -1993,9 +2798,13 @@ function updateTestDisplay() {
     showPronunciationGuide(promptText);
     speakSpeakingPrompt(currentEntry);
   } else {
+    testGameHud?.classList.add('hidden');
+    testGameChoices?.classList.add('hidden');
+    testAnswerWrapper.classList.remove('hidden');
     selectedDictationMode = normalizeDictationMode(dictationModeSelect?.value || selectedDictationMode);
     testModeLabel.textContent = 'Mode: Dictation Test';
     testStageLabel.textContent = selectedDictationMode === 'example' ? 'Stage: Example' : 'Stage: Word';
+    testPromptLabel.textContent = 'Prompt';
     testMeaning.textContent = getDictationInstruction(selectedDictationMode);
     testExample.textContent = `${getDictationPromptLabel(selectedDictationMode)}: ${getDictationPromptText(selectedDictationMode, currentEntry)}`;
     testInputLabel.textContent = selectedDictationMode === 'example' ? 'Nhập câu ví dụ' : 'Nhập từ';
@@ -2037,6 +2846,8 @@ function resetLearnSession() {
 function resetTestSession() {
   cancelAutoNext();
   cancelSpeakingAutoNext();
+  cancelTestGameTimer();
+  cancelTypingArcade();
   
   // Fully cleanup speech recognition
   stopVoiceRecognition();
@@ -2049,8 +2860,34 @@ function resetTestSession() {
   testWrong = 0;
   dictationWrongAttempts = 0;
   dictationStage = 'word';
+  testGameHeartsLeft = 3;
+  testGameStreakCount = 0;
+  testGameXpCount = 0;
+  testGameMaxStreak = 0;
+  typingArcadeSpeedMultiplier = 1;
+  typingArcadeWaveNumber = 0;
+  typingArcadeQueueIndex = 0;
+  typingArcadeResolvedWordCount = 0;
+  typingArcadeStartTargetCount = Number(typingArcadeStartCountSelect?.value) || 2;
+  typingArcadeCurrentWaveTargetCount = typingArcadeStartTargetCount;
+  typingArcadeAutoIncrease = Boolean(typingArcadeAutoIncreaseCheckbox?.checked);
+  testGameSecondsLeft = 30;
+  if (testGameTime) {
+    testGameTime.textContent = '30s';
+    testGameTime.classList.remove('timer-warning');
+  }
+  testGameHud?.classList.add('hidden');
+  testGameChoices?.classList.add('hidden');
+  typingArcade.classList.add('hidden');
   testAnswer.value = '';
+  gameFormatChoice.disabled = false;
+  gameFormatTyping.disabled = false;
+  gameFormatArcade.disabled = false;
   testMessage.textContent = '';
+  testGameHeartsLeft = 3;
+  testGameStreakCount = 0;
+  testGameXpCount = 0;
+  testGameMaxStreak = 0;
   testRetry?.classList.add('hidden');
   testSkip?.classList.add('hidden');
   testNext.classList.add('hidden');
@@ -2416,6 +3253,11 @@ function processTestRecording() {
 
 // Validate the user's typed response for the dictation flow and update scores.
 function processTestSubmission() {
+  if (selectedTestMode === 'game' && gameInputMode === 'typing') {
+    processTestGameTypingSubmission();
+    return;
+  }
+
   const entry = testQueue[currentTestIndex];
   if (!entry || selectedTestMode !== 'dictation') {
     return;
@@ -2483,6 +3325,8 @@ function proceedToNextTestQuestion() {
   isTestTransitioning = true;
   cancelAutoNext();
   cancelSpeakingAutoNext();
+  cancelTestGameTimer();
+  cancelTypingArcade();
   
   // Fully cleanup speech recognition before moving to next
   stopVoiceRecognition();
@@ -2546,6 +3390,8 @@ function startLearnSession() {
 function startTestSession() {
   cancelAutoNext();
   cancelSpeakingAutoNext();
+  cancelTestGameTimer();
+  cancelTypingArcade();
   cleanupSpeechSession({ preservePending: false });
   if (!selectedTestMode) {
     testFeedback.textContent = 'Vui lòng chọn một chế độ Test trước.';
@@ -2565,6 +3411,22 @@ function startTestSession() {
   testWrong = 0;
   dictationWrongAttempts = 0;
   dictationStage = 'word';
+  testGameHeartsLeft = 3;
+  testGameStreakCount = 0;
+  testGameXpCount = 0;
+  testGameMaxStreak = 0;
+  typingArcadeSpeedMultiplier = 1;
+  typingArcadeWaveNumber = 0;
+  typingArcadeQueueIndex = 0;
+  typingArcadeResolvedWordCount = 0;
+  typingArcadeStartTargetCount = Number(typingArcadeStartCountSelect?.value) || 2;
+  typingArcadeCurrentWaveTargetCount = typingArcadeStartTargetCount;
+  typingArcadeAutoIncrease = Boolean(typingArcadeAutoIncreaseCheckbox?.checked);
+  testGameSecondsLeft = 30;
+  if (testGameTime) {
+    testGameTime.textContent = '30s';
+    testGameTime.classList.remove('timer-warning');
+  }
   testFeedback.textContent = '';
   setTestSessionVisibility(true);
   updateTestDisplay();
@@ -2576,6 +3438,14 @@ function startTestSession() {
   testMessage.textContent = '';
   testAnswer.value = '';
   sessionActive = true;
+  if (selectedTestMode === 'game') {
+    gameFormatChoice.disabled = true;
+    gameFormatTyping.disabled = true;
+    gameFormatArcade.disabled = true;
+  }
+  if (selectedTestMode === 'game' && gameInputMode === 'arcade') {
+    typingArcade.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 }
 
 function updateDuplicateStatus() {
@@ -2792,6 +3662,10 @@ async function handleGenerateAll() {
   if (!ctx.word) { addFeedback.textContent = 'Vui lòng nhập từ trước.'; return; }
   generateSupportDataButton.disabled = true;
   generateSupportDataButton.textContent = '⏳ Đang phân tích từ...';
+  if (quickAiGenerateButton) {
+    quickAiGenerateButton.disabled = true;
+    quickAiGenerateButton.innerHTML = '⏳ <span>Đang điền</span>';
+  }
   addFeedback.textContent = '⏳ Đang phân tích tất cả nghĩa (bước 1/2)...';
   try {
     const results = await generateAll(ctx.word, ctx);
@@ -2844,11 +3718,19 @@ async function handleGenerateAll() {
   } finally {
     generateSupportDataButton.disabled = false;
     generateSupportDataButton.textContent = '✨ Tạo tất cả';
+    if (quickAiGenerateButton) {
+      quickAiGenerateButton.disabled = false;
+      quickAiGenerateButton.innerHTML = '✦ <span>AI điền</span>';
+    }
   }
 }
 
 function bindEvents() {
   pageButtons.forEach((button) => {
+    button.addEventListener('click', () => showPage(button.dataset.page));
+  });
+
+  document.querySelectorAll('.mobile-nav-button').forEach((button) => {
     button.addEventListener('click', () => showPage(button.dataset.page));
   });
 
@@ -2962,6 +3844,7 @@ function bindEvents() {
   aiExpansionEditor?.addEventListener('click', handleSupportEditorAction);
 
   generateSupportDataButton?.addEventListener('click', handleGenerateAll);
+  quickAiGenerateButton?.addEventListener('click', handleGenerateAll);
 
   inputWord.addEventListener('focus', () => {
     renderWordSuggestions();
@@ -3177,6 +4060,10 @@ function bindEvents() {
     renderWordList();
   });
 
+  wordSearchInput?.addEventListener('input', () => {
+    renderWordList();
+  });
+
   languageSelect?.addEventListener('change', async () => {
     vocabularySyncComplete = false;
     setSyncStatus('syncing');
@@ -3248,8 +4135,22 @@ function bindEvents() {
   learnToggle.addEventListener('click', processLearnToggle);
   learnReplay.addEventListener('click', replayLearnWord);
 
+  testModeGame?.addEventListener('click', () => setSelectedTestMode('game'));
+  testModeTypingArcade?.addEventListener('click', () => setSelectedTestMode('typing-arcade'));
   testModeSpeaking.addEventListener('click', () => setSelectedTestMode('speaking'));
   testModeDictation.addEventListener('click', () => setSelectedTestMode('dictation'));
+  gameFormatChoice?.addEventListener('click', () => {
+    gameInputMode = 'choice';
+    updateGameFormatSelection();
+  });
+  gameFormatTyping?.addEventListener('click', () => {
+    gameInputMode = 'typing';
+    updateGameFormatSelection();
+  });
+  gameFormatArcade?.addEventListener('click', () => {
+    gameInputMode = 'arcade';
+    updateGameFormatSelection();
+  });
   testStart.addEventListener('click', startTestSession);
   testListen.addEventListener('click', processTestListening);
   testRecord.addEventListener('click', processTestRecording);
@@ -3278,6 +4179,15 @@ function bindEvents() {
       updateTestDisplay();
     }
   });
+
+  testGameChoices?.addEventListener('click', (event) => {
+    const button = event.target.closest('.test-choice-button');
+    if (button) {
+      handleTestGameChoice(button);
+    }
+  });
+  typingArcadeInput?.addEventListener('input', handleTypingArcadeInput);
+  typingArcadePauseButton?.addEventListener('click', toggleTypingArcadePause);
 
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && document.activeElement === learnAnswer) {
@@ -3515,9 +4425,9 @@ async function initializeApp() {
     if (!vocabularySyncComplete) {
       const cachedCount = loadVocabulary().length;
       if (cachedCount > 0) {
-        setSyncStatus('synced', `${cachedCount} mục • dữ liệu offline, đồng bộ nền`);
+        setSyncStatus('syncing', `${cachedCount} mục • đang chờ dữ liệu mới nhất`);
       } else {
-        setSyncStatus('synced', 'Sẵn sàng • chưa có dữ liệu cache');
+        setSyncStatus('syncing', 'Đang kết nối dữ liệu • chưa có dữ liệu cache');
       }
     }
   }, 3000);
